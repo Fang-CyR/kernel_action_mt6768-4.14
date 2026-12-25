@@ -111,7 +111,6 @@ jobs:
             UPLOADNAME="-KernelSU-Next-Legacy"
           else
             ENABLE_KERNELSU=false
-            ENABLE_SUSFS=false
             UPLOADNAME="-Without-Root"
           fi
 
@@ -400,14 +399,21 @@ jobs:
 
           curl -fL --retry 3 "$KERNELSU_SETUP_SOURCE" -o /tmp/ksun-setup.sh
           chmod +x /tmp/ksun-setup.sh
+
           bash /tmp/ksun-setup.sh "$KERNELSU_TAG"
 
           echo "Checking KernelSU integration..."
 
-          test -d KernelSU-Next/kernel || test -d drivers/kernelsu || {
-            echo "ERROR: KernelSU-Next source directory not found"
+          if [[ -d KernelSU-Next/kernel ]]; then
+            echo "KSUN_DIR=$PWD/KernelSU-Next" >> "$GITHUB_ENV"
+          elif [[ -d drivers/kernelsu ]]; then
+            echo "ERROR: KernelSU was installed in drivers/kernelsu."
+            echo "The supplied SUSFS.patch expects a KernelSU-Next source tree."
             exit 1
-          }
+          else
+            echo "ERROR: KernelSU-Next source directory not found."
+            exit 1
+          fi
 
           grep -n "kernelsu" drivers/Makefile || true
           grep -n "kernelsu/Kconfig" drivers/Kconfig || true
@@ -415,21 +421,79 @@ jobs:
           echo "KernelSU-Next Legacy setup completed."
 
       # ==========================================
-      # SUSFS INTEGRATION
+      # SUSFS CORE PATCH
       # ==========================================
 
-      - name: Apply SUSFS patch
+      - name: Apply SUSFS core patch
         if: env.ENABLE_KERNELSU == 'true' && env.ENABLE_SUSFS == 'true'
         shell: bash
         run: |
           set -euo pipefail
 
-          cd "$GITHUB_WORKSPACE/kernel_workspace/android-kernel"
+          KERNEL_DIR="$GITHUB_WORKSPACE/kernel_workspace/android-kernel"
 
+          cd "$KERNEL_DIR"
+
+          echo "================================"
+          echo "Applying SUSFS core"
+          echo "================================"
+
+          # Optional core patch path from ENV.
+          CORE_PATCH="${SUSFS_CORE_PATCH:-}"
+
+          if [[ -n "$CORE_PATCH" ]]; then
+            if [[ "$CORE_PATCH" != /* ]]; then
+              CORE_PATCH="$GITHUB_WORKSPACE/$CORE_PATCH"
+            fi
+
+            if [[ ! -f "$CORE_PATCH" ]]; then
+              echo "ERROR: SUSFS core patch not found: $CORE_PATCH"
+              exit 1
+            fi
+
+            echo "Checking SUSFS core patch..."
+
+            git apply --check "$CORE_PATCH" || {
+              echo "ERROR: SUSFS core patch is incompatible with this kernel tree."
+              exit 1
+            }
+
+            git apply "$CORE_PATCH"
+            echo "SUSFS core patch applied."
+          else
+            echo "SUSFS_CORE_PATCH is not set."
+            echo "Checking whether SUSFS core already exists in the kernel..."
+
+            if [[ ! -f fs/susfs.c || ! -f include/linux/susfs.h ]]; then
+              echo "ERROR: SUSFS core implementation is missing."
+              echo "Provide a compatible SUSFS_CORE.patch or integrate the core manually."
+              exit 1
+            fi
+          fi
+
+          # Required core files.
+          if [[ ! -f fs/susfs.c || ! -f include/linux/susfs.h ]]; then
+            echo "ERROR: SUSFS core files are still missing."
+            exit 1
+          fi
+
+          echo "SUSFS core files verified."
+
+      # ==========================================
+      # SUSFS KERNELSU-NEXT PATCH
+      # ==========================================
+
+      - name: Apply SUSFS KernelSU-Next patch
+        if: env.ENABLE_KERNELSU == 'true' && env.ENABLE_SUSFS == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          KERNEL_DIR="$GITHUB_WORKSPACE/kernel_workspace/android-kernel"
           SUSFS_PATCH="$GITHUB_WORKSPACE/patches/SUSFS.patch"
 
           echo "================================"
-          echo "Applying SUSFS patch"
+          echo "Applying SUSFS KernelSU-Next patch"
           echo "================================"
 
           if [[ ! -f "$SUSFS_PATCH" ]]; then
@@ -437,25 +501,45 @@ jobs:
             exit 1
           fi
 
-          echo "Checking patch compatibility..."
-
-          git apply --check "$SUSFS_PATCH" || {
-            echo "ERROR: SUSFS patch cannot be applied!"
-            exit 1
-          }
-
-          echo "Applying SUSFS..."
-
-          git apply "$SUSFS_PATCH"
-
-          echo "Verifying SUSFS integration..."
-
-          if ! grep -Rqs "KSU_SUSFS" fs include kernel drivers 2>/dev/null; then
-            echo "ERROR: SUSFS symbols not found after patch."
+          if [[ ! -d "$KERNEL_DIR/KernelSU-Next/kernel" ]]; then
+            echo "ERROR: KernelSU-Next/kernel not found."
             exit 1
           fi
 
-          echo "SUSFS patch applied successfully."
+          # IMPORTANT:
+          # SUSFS.patch paths begin with kernel/...
+          # Therefore it must be applied from KernelSU-Next root.
+
+          cd "$KERNEL_DIR/KernelSU-Next"
+
+          echo "Patch directory: $PWD"
+
+          git apply --check "$SUSFS_PATCH" || {
+            echo "ERROR: SUSFS.patch cannot be applied to KernelSU-Next."
+            echo "Check whether the patch matches this KernelSU-Next revision."
+            exit 1
+          }
+
+          git apply "$SUSFS_PATCH"
+
+          echo "Verifying KernelSU-Next SUSFS integration..."
+
+          for file in \
+            kernel/Kconfig \
+            kernel/Makefile \
+            kernel/core_hook.c \
+            kernel/allowlist.c \
+            kernel/ksu.c
+          do
+            if [[ ! -f "$file" ]]; then
+              echo "ERROR: Expected patched file missing: $file"
+              exit 1
+            fi
+          done
+
+          grep -Rns "KSU_SUSFS" kernel/Kconfig kernel/Makefile
+
+          echo "SUSFS KernelSU-Next patch applied successfully."
 
       # ==========================================
       # KERNEL CONFIGURATION
@@ -516,8 +600,37 @@ jobs:
           if [[ "${ENABLE_KERNELSU:-false}" == "true" && "${ENABLE_SUSFS:-false}" == "true" ]]; then
             echo "Enabling SUSFS configuration..."
 
-            set_config CONFIG_KSU_SUSFS "${CONFIG_KSU_SUSFS:-y}"
+            SUSFS_OPTIONS=(
+              CONFIG_KSU_SUSFS
+              CONFIG_KSU_SUSFS_HAS_MAGIC_MOUNT
+              CONFIG_KSU_SUSFS_SUS_PATH
+              CONFIG_KSU_SUSFS_SUS_MOUNT
+              CONFIG_KSU_SUSFS_AUTO_ADD_SUS_KSU_DEFAULT_MOUNT
+              CONFIG_KSU_SUSFS_AUTO_ADD_SUS_BIND_MOUNT
+              CONFIG_KSU_SUSFS_SUS_KSTAT
+              CONFIG_KSU_SUSFS_SUS_OVERLAYFS
+              CONFIG_KSU_SUSFS_TRY_UMOUNT
+              CONFIG_KSU_SUSFS_AUTO_ADD_TRY_UMOUNT_FOR_BIND_MOUNT
+              CONFIG_KSU_SUSFS_SPOOF_UNAME
+              CONFIG_KSU_SUSFS_ENABLE_LOG
+              CONFIG_KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS
+              CONFIG_KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG
+              CONFIG_KSU_SUSFS_OPEN_REDIRECT
+              CONFIG_KSU_SUSFS_SUS_SU
+            )
+
+            for option in "${SUSFS_OPTIONS[@]}"; do
+              value="${!option:-}"
+
+              if [[ -n "$value" ]]; then
+                set_config "$option" "$value"
+              fi
+            done
+
+            # Main SUSFS option must be enabled.
+            set_config CONFIG_KSU_SUSFS y
             set_config CONFIG_KSU_SUSFS_HAS_MAGIC_MOUNT "${CONFIG_KSU_SUSFS_HAS_MAGIC_MOUNT:-y}"
+
           else
             echo "SUSFS disabled."
           fi
@@ -628,17 +741,27 @@ jobs:
 
           cd "$GITHUB_WORKSPACE/kernel_workspace/android-kernel"
 
+          # ==========================================
+          # SELECT TOOLCHAIN
+          # ==========================================
+
           if [[ "$USE_GCC" == "true" ]]; then
             [[ "$USE_GCC_64" == "true" ]] && export PATH="$GITHUB_WORKSPACE/kernel_workspace/gcc-64/bin:$PATH"
             [[ "$USE_GCC_32" == "true" ]] && export PATH="$GITHUB_WORKSPACE/kernel_workspace/gcc-32/bin:$PATH"
 
+            CC=gcc
+
           elif [[ "$USE_CLANG" == "true" ]]; then
             export PATH="$GITHUB_WORKSPACE/kernel_workspace/clang/bin:$PATH"
+            CC=clang
 
           else
             echo "ERROR: No toolchain selected"
             exit 1
           fi
+
+          echo "Compiler: $CC"
+          "$CC" --version
 
           export TZ=Asia/Jakarta
           export KBUILD_BUILD_HOST="android-build"
@@ -649,45 +772,16 @@ jobs:
             export KSU_EXPECTED_SIZE KSU_EXPECTED_HASH
           fi
 
-          # Generate defconfig
-          make -j"$(nproc --all)" CC=clang O=out ARCH="$KERNEL_ARCH" \
-            ${EXTRA_CMDS:-} "${DEVICE}_defconfig"
-
-          # Set kernel branding according to vendor
-          scripts/config --file out/.config \
-            --set-str LOCALVERSION "-${KERNEL_BRANDING}"
-
-          # Disable automatic Git version suffix
-          scripts/config --file out/.config \
-            --disable LOCALVERSION_AUTO
-
-          # Normalize configuration
-          make CC=clang O=out ARCH="$KERNEL_ARCH" olddefconfig
-
           # ==========================================
-          # VERIFY FINAL SUSFS CONFIGURATION
+          # GENERATE DEFCONFIG
           # ==========================================
 
-          echo "===== Final KernelSU config ====="
-
-          grep -E '^(CONFIG_(KSU|KPROBES|HAVE_KPROBES|KPROBE_EVENTS|MODULES))=' \
-            out/.config || true
-
-          echo "===== Final SUSFS config ====="
-
-          if [[ "${ENABLE_SUSFS:-false}" == "true" ]]; then
-            if ! grep -q '^CONFIG_KSU_SUSFS=y$' out/.config; then
-              echo "ERROR: CONFIG_KSU_SUSFS is not enabled in out/.config!"
-              echo "Check SUSFS.patch Kconfig and its dependencies."
-              exit 1
-            fi
-
-            grep -E '^CONFIG_KSU_SUSFS.*=' out/.config || true
-
-            echo "SUSFS configuration verified."
-          else
-            echo "SUSFS disabled."
-          fi
+          make -j"$(nproc --all)" \
+            CC="$CC" \
+            O=out \
+            ARCH="$KERNEL_ARCH" \
+            ${EXTRA_CMDS:-} \
+            "${DEVICE}_defconfig"
 
           # ==========================================
           # KERNEL BRANDING
@@ -699,7 +793,60 @@ jobs:
           scripts/config --file out/.config \
             --disable LOCALVERSION_AUTO
 
-          make CC=clang O=out ARCH="$KERNEL_ARCH" olddefconfig
+          # ==========================================
+          # NORMALIZE CONFIGURATION
+          # ==========================================
+
+          make CC="$CC" O=out ARCH="$KERNEL_ARCH" olddefconfig
+
+          # ==========================================
+          # VERIFY KERNELSU
+          # ==========================================
+
+          echo "===== Final KernelSU config ====="
+
+          grep -E '^(CONFIG_(KSU|KPROBES|HAVE_KPROBES|KPROBE_EVENTS|MODULES))=' \
+            out/.config || true
+
+          if [[ "${ENABLE_KERNELSU:-false}" == "true" ]]; then
+            if ! grep -q '^CONFIG_KSU=y$' out/.config; then
+              echo "ERROR: CONFIG_KSU is not enabled!"
+              exit 1
+            fi
+          fi
+
+          # ==========================================
+          # VERIFY SUSFS
+          # ==========================================
+
+          echo "===== Final SUSFS config ====="
+
+          if [[ "${ENABLE_KERNELSU:-false}" == "true" && "${ENABLE_SUSFS:-false}" == "true" ]]; then
+
+            if ! grep -q '^CONFIG_KSU_SUSFS=y$' out/.config; then
+              echo "ERROR: CONFIG_KSU_SUSFS is not enabled in out/.config!"
+              echo "Check SUSFS Kconfig dependencies and patch compatibility."
+              exit 1
+            fi
+
+            grep -E '^CONFIG_KSU_SUSFS.*=' out/.config || true
+
+            echo "SUSFS configuration verified."
+          else
+            echo "SUSFS disabled."
+          fi
+
+          # ==========================================
+          # FINAL BRANDING
+          # ==========================================
+
+          scripts/config --file out/.config \
+            --set-str LOCALVERSION "-${KERNEL_BRANDING}"
+
+          scripts/config --file out/.config \
+            --disable LOCALVERSION_AUTO
+
+          make CC="$CC" O=out ARCH="$KERNEL_ARCH" olddefconfig
 
           echo "===== Final kernel branding ====="
           grep '^CONFIG_LOCALVERSION=' out/.config || true
@@ -715,11 +862,7 @@ jobs:
               make -j"$(nproc --all)" CC="ccache clang" O=out ARCH="$KERNEL_ARCH" ${EXTRA_CMDS:-}
             fi
           else
-            if [[ "$USE_GCC" == "true" ]]; then
-              make -j"$(nproc --all)" CC=gcc O=out ARCH="$KERNEL_ARCH" ${EXTRA_CMDS:-}
-            else
-              make -j"$(nproc --all)" CC=clang O=out ARCH="$KERNEL_ARCH" ${EXTRA_CMDS:-}
-            fi
+            make -j"$(nproc --all)" CC="$CC" O=out ARCH="$KERNEL_ARCH" ${EXTRA_CMDS:-}
           fi
 
       # ==========================================
