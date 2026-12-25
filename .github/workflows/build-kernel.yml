@@ -1,3 +1,4 @@
+
 name: Build Kernel
 
 on:
@@ -28,6 +29,7 @@ on:
         options:
           - Without Root
           - KernelSU-Next
+          - SukiSU-Ultra
 
 jobs:
   generate-build-matrix:
@@ -35,6 +37,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       matrix: ${{ steps.set.outputs.matrix }}
+
     steps:
       - id: set
         name: Generate build target
@@ -42,11 +45,21 @@ jobs:
         run: |
           set -euo pipefail
 
-          if [[ "${{ inputs.select_root }}" == "KernelSU-Next" ]]; then
-            echo 'matrix={"target":["ksun"]}' >> "$GITHUB_OUTPUT"
-          else
-            echo 'matrix={"target":["nonroot"]}' >> "$GITHUB_OUTPUT"
-          fi
+          case "${{ inputs.select_root }}" in
+            "KernelSU-Next")
+              echo 'matrix={"target":["ksun"]}' >> "$GITHUB_OUTPUT"
+              ;;
+            "SukiSU-Ultra")
+              echo 'matrix={"target":["sukisu"]}' >> "$GITHUB_OUTPUT"
+              ;;
+            "Without Root")
+              echo 'matrix={"target":["nonroot"]}' >> "$GITHUB_OUTPUT"
+              ;;
+            *)
+              echo "ERROR: Invalid root selection"
+              exit 1
+              ;;
+          esac
 
   build:
     name: Build ${{ inputs.select_vendor }}-${{ inputs.select_device }}-${{ matrix.target }}
@@ -104,12 +117,33 @@ jobs:
           grep -v -E '^[[:space:]]*(#|$)' "$CONFIG_FILE" \
             | sed 's/[[:space:]]#.*$//' >> "$GITHUB_ENV"
 
-          if [[ "${{ inputs.select_root }}" == "KernelSU-Next" ]]; then
-            ENABLE_KERNELSU=true
-            UPLOADNAME="-KernelSU-Next-Legacy"
-          else
-            ENABLE_KERNELSU=false
-            UPLOADNAME="-Without-Root"
+          case "${{ inputs.select_root }}" in
+            "KernelSU-Next")
+              ENABLE_KERNELSU=true
+              ROOT_TYPE=ksun
+              UPLOADNAME="-KernelSU-Next-Legacy"
+              KPM_ENABLED=false
+              ;;
+            "SukiSU-Ultra")
+              ENABLE_KERNELSU=true
+              ROOT_TYPE=sukisu
+              UPLOADNAME="-SukiSU-Ultra"
+              KPM_ENABLED=false
+              ;;
+            "Without Root")
+              ENABLE_KERNELSU=false
+              ROOT_TYPE=nonroot
+              UPLOADNAME="-Without-Root"
+              KPM_ENABLED=false
+              ;;
+            *)
+              echo "ERROR: Invalid root selection"
+              exit 1
+              ;;
+          esac
+
+          if [[ "$ROOT_TYPE" == "sukisu" && "${KPM_SUPPORT:-false}" == "true" ]]; then
+            KPM_ENABLED=true
           fi
 
           {
@@ -119,7 +153,9 @@ jobs:
             echo "KERNEL_BRANDING=$KERNEL_BRANDING"
             echo "OLD_ANDROID_SUPPORT=false"
             echo "ENABLE_KERNELSU=$ENABLE_KERNELSU"
+            echo "ROOT_TYPE=$ROOT_TYPE"
             echo "UPLOADNAME=$UPLOADNAME"
+            echo "KPM_ENABLED=$KPM_ENABLED"
             echo "ROOT_MODE=${{ inputs.select_root }}"
           } >> "$GITHUB_ENV"
 
@@ -127,9 +163,11 @@ jobs:
           echo "Vendor: ${{ inputs.select_vendor }}"
           echo "Device: ${{ inputs.select_device }}"
           echo "Root: ${{ inputs.select_root }}"
+          echo "Root type: $ROOT_TYPE"
           echo "Config: $CONFIG_FILE"
           echo "Repository: $KERNEL_REPO"
           echo "KernelSU: $ENABLE_KERNELSU"
+          echo "KPM: $KPM_ENABLED"
           echo "Branding: $KERNEL_BRANDING"
           echo "Artifact: $ANDROID_TAG$UPLOADNAME"
           echo "================================"
@@ -382,7 +420,7 @@ jobs:
       # ==========================================
 
       - name: Setup KernelSU-Next Legacy Built-in
-        if: env.ENABLE_KERNELSU == 'true'
+        if: env.ROOT_TYPE == 'ksun'
         shell: bash
         run: |
           set -euo pipefail
@@ -391,11 +429,11 @@ jobs:
 
           echo "Installing KernelSU-Next Legacy..."
 
-          curl -fL --retry 3 "$KERNELSU_SETUP_SOURCE" -o /tmp/ksun-setup.sh
+          curl -fL --retry 3 "$KERNELSU_SETUP_SOURCE" \
+            -o /tmp/ksun-setup.sh
+
           chmod +x /tmp/ksun-setup.sh
           bash /tmp/ksun-setup.sh "$KERNELSU_TAG"
-
-          echo "Checking KernelSU integration..."
 
           test -d KernelSU-Next/kernel || test -d drivers/kernelsu || {
             echo "ERROR: KernelSU-Next source directory not found"
@@ -405,7 +443,37 @@ jobs:
           grep -n "kernelsu" drivers/Makefile || true
           grep -n "kernelsu/Kconfig" drivers/Kconfig || true
 
-          echo "KernelSU-Next Legacy setup completed."
+          echo "KernelSU-Next setup completed."
+
+      # ==========================================
+      # SUKISU-ULTRA BUILT-IN
+      # ==========================================
+
+      - name: Setup SukiSU-Ultra Built-in
+        if: env.ROOT_TYPE == 'sukisu'
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          cd "$GITHUB_WORKSPACE/kernel_workspace/android-kernel"
+
+          echo "Installing SukiSU-Ultra..."
+
+          curl -fL --retry 3 "$SUKISU_SETUP_SOURCE" \
+            -o /tmp/sukisu-setup.sh
+
+          chmod +x /tmp/sukisu-setup.sh
+          bash /tmp/sukisu-setup.sh "$SUKISU_BRANCH"
+
+          test -d drivers/kernelsu || {
+            echo "ERROR: SukiSU driver not found"
+            exit 1
+          }
+
+          grep -n "kernelsu" drivers/Makefile || true
+          grep -n "kernelsu/Kconfig" drivers/Kconfig || true
+
+          echo "SukiSU-Ultra setup completed."
 
       # ==========================================
       # KERNEL CONFIGURATION
@@ -439,8 +507,9 @@ jobs:
             fi
           }
 
-          if [[ "${ENABLE_KERNELSU:-false}" == "true" ]]; then
-            echo "Enabling KernelSU-Next Legacy options..."
+          # KernelSU-Next configuration
+          if [[ "$ROOT_TYPE" == "ksun" ]]; then
+            echo "Configuring KernelSU-Next..."
 
             set_config CONFIG_MODULES y
             set_config CONFIG_KPROBES y
@@ -453,22 +522,40 @@ jobs:
             set_config CONFIG_KSU_THRONE_TRACKER_ALWAYS_THREADED y
             set_config CONFIG_KSU_FEATURE_SULOG y
             set_config CONFIG_KSU_FEATURE_ADBROOT y
+
+            if [[ "${KSU_HOOKS_PATCH:-false}" == "true" ]]; then
+              git apply "$GITHUB_WORKSPACE/patches/KSU_HOOKS_PATCH.patch"
+            fi
+
+            if [[ "${KSU_REVERT:-false}" == "true" ]]; then
+              git apply "$GITHUB_WORKSPACE/patches/KSU_REVERT.patch"
+            fi
           fi
 
-          if [[ "${ENABLE_KERNELSU:-false}" == "true" && "${KSU_HOOKS_PATCH:-false}" == "true" ]]; then
-            git apply "$GITHUB_WORKSPACE/patches/KSU_HOOKS_PATCH.patch"
+          # SukiSU-Ultra configuration
+          if [[ "$ROOT_TYPE" == "sukisu" ]]; then
+            echo "Configuring SukiSU-Ultra..."
+
+            set_config CONFIG_MODULES y
+            set_config CONFIG_KSU y
+
+            if [[ "$KPM_ENABLED" == "true" ]]; then
+              echo "Enabling KPM configuration..."
+
+              set_config CONFIG_KPM y
+              set_config CONFIG_KALLSYMS y
+              set_config CONFIG_KALLSYMS_ALL y
+            fi
           fi
 
-          if [[ "${ENABLE_KERNELSU:-false}" == "true" && "${KSU_REVERT:-false}" == "true" ]]; then
-            git apply "$GITHUB_WORKSPACE/patches/KSU_REVERT.patch"
-          fi
-
+          # OverlayFS
           if [[ "${ADD_OVERLAYFS_CONFIG:-false}" == "true" ]]; then
             set_config CONFIG_OVERLAY_FS y
             set_config CONFIG_OVERLAY_FS_REDIRECT_DIR y
             set_config CONFIG_OVERLAY_FS_INDEX y
           fi
 
+          # APatch
           if [[ "${ADD_APATCH_SUPPORT:-false}" == "true" ]]; then
             set_config CONFIG_DEBUG_KERNEL y
             set_config CONFIG_KALLSYMS y
@@ -483,6 +570,7 @@ jobs:
             fi
           fi
 
+          # Disable LTO
           if [[ "${DISABLE_LTO:-false}" == "true" ]]; then
             set_config CONFIG_LTO n
             set_config CONFIG_LTO_CLANG n
@@ -490,15 +578,18 @@ jobs:
             set_config CONFIG_LTO_NONE y
           fi
 
+          # Disable CC Werror
           if [[ "${DISABLE_CC_WERROR:-false}" == "true" ]]; then
             set_config CONFIG_CC_WERROR n
           fi
 
+          # Old Android support
           if [[ "${OLD_ANDROID_SUPPORT:-false}" == "true" ]]; then
             git apply "$GITHUB_WORKSPACE/patches/OLD_ANDROID_SUPPORT.patch"
             set_config CONFIG_MMC_CRYPTO_LEGACY y
           fi
 
+          # WiFi speed fix
           if [[ "${FIX_WIFI_SPEED:-false}" == "true" ]]; then
             rm -rf drivers/misc/mediatek/connectivity
 
@@ -506,9 +597,8 @@ jobs:
               drivers/misc/mediatek/connectivity
           fi
 
-          echo "===== KernelSU config ====="
-
-          grep -E '^(CONFIG_(KSU|KPROBES|HAVE_KPROBES|KPROBE_EVENTS|MODULES))=' \
+          echo "===== Root configuration ====="
+          grep -E '^(CONFIG_(KSU|KPM|KPROBES|HAVE_KPROBES|KPROBE_EVENTS|KALLSYMS|KALLSYMS_ALL|MODULES))=' \
             "$DEFCONFIG" || true
 
       # ==========================================
@@ -554,23 +644,23 @@ jobs:
             export KSU_EXPECTED_SIZE KSU_EXPECTED_HASH
           fi
 
-          # Generate defconfig
           make -j"$(nproc --all)" CC=clang O=out ARCH="$KERNEL_ARCH" \
             ${EXTRA_CMDS:-} "${DEVICE}_defconfig"
 
-          # Set kernel branding according to vendor
           scripts/config --file out/.config \
             --set-str LOCALVERSION "-${KERNEL_BRANDING}"
 
-          # Disable automatic Git version suffix
           scripts/config --file out/.config \
             --disable LOCALVERSION_AUTO
 
-          # Normalize configuration
           make CC=clang O=out ARCH="$KERNEL_ARCH" olddefconfig
 
           echo "===== Final kernel branding ====="
           grep '^CONFIG_LOCALVERSION=' out/.config || true
+
+          echo "===== Final root config ====="
+          grep -E '^(CONFIG_(KSU|KPM|KPROBES|KALLSYMS|KALLSYMS_ALL))=' \
+            out/.config || true
 
           if [[ "${ENABLE_CCACHE:-false}" == "true" ]]; then
             if [[ "$USE_GCC" == "true" ]]; then
@@ -620,7 +710,7 @@ jobs:
       # ==========================================
 
       - name: Patch KPM image
-        if: env.CHECK_FILE_IS_OK == 'true' && env.KPM_SUPPORT == 'true'
+        if: env.CHECK_FILE_IS_OK == 'true' && env.KPM_ENABLED == 'true' && env.ROOT_TYPE == 'sukisu'
         shell: bash
         run: |
           set -euo pipefail
@@ -630,19 +720,28 @@ jobs:
           mkdir -p "$GITHUB_WORKSPACE/kernel_workspace/kpm-patch"
           cd "$GITHUB_WORKSPACE/kernel_workspace/kpm-patch"
 
-          wget -nv "$KPM_URL"
+          wget -nv -O patch_linux "$KPM_URL"
+
+          test -s patch_linux
+          chmod +x patch_linux
 
           cp "$OUT_BOOT/Image" .
           cp "$OUT_BOOT/dts/mediatek/mt6768.dtb" .
 
-          chmod +x patch_linux
           ./patch_linux
+
+          test -s oImage || {
+            echo "ERROR: KPM patch did not produce oImage"
+            exit 1
+          }
 
           mv -f oImage Image
           gzip -kf Image
           cat Image.gz ./*.dtb > Image.gz-dtb
 
           mv -f Image.gz-dtb "$OUT_BOOT/$KERNEL_IMAGE_NAME"
+
+          echo "KPM patch completed."
 
       # ==========================================
       # ANYKERNEL3
@@ -752,7 +851,7 @@ jobs:
         if: env.CHECK_FILE_IS_OK == 'true' && env.USE_ANYKERNEL3 == 'true'
         uses: actions/upload-artifact@v6
         with:
-          name: ${{ env.ANDROID_TAG }}${{ env.KERNEL_LOCALVERSION }}-${{ env.DEVICE }}-${{ env.BUILD_TIME }}
+          name: ${{ env.ANDROID_TAG }}${{ env.KERNEL_LOCALVERSION }}-${{ env.DEVICE }}-${{ env.BUILD_TIME }}${{ env.UPLOADNAME }}
           path: kernel_workspace/AnyKernel3/*
 
       # ==========================================
@@ -787,5 +886,3 @@ jobs:
         with:
           name: boot${{ env.LOCALVERSION }}${{ env.UPLOADNAME }}-${{ env.DEVICE }}-${{ env.BUILD_TIME }}
           path: kernel_workspace/boot.img
-          
-          
