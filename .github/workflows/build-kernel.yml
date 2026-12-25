@@ -442,17 +442,22 @@ jobs:
           if [[ "${ENABLE_KERNELSU:-false}" == "true" ]]; then
             echo "Enabling KernelSU-Next Legacy options..."
 
-            set_config CONFIG_MODULES y
-            set_config CONFIG_KPROBES y
-            set_config CONFIG_HAVE_KPROBES y
-            set_config CONFIG_KPROBE_EVENTS y
-            set_config CONFIG_KSU_KPROBE_HOOKS y
             set_config CONFIG_KSU y
             set_config CONFIG_KSU_EXTRAS y
             set_config CONFIG_KSU_TAMPER_SYSCALL_TABLE y
             set_config CONFIG_KSU_THRONE_TRACKER_ALWAYS_THREADED y
             set_config CONFIG_KSU_FEATURE_SULOG y
             set_config CONFIG_KSU_FEATURE_ADBROOT y
+          fi
+          
+          if [[ "${ENABLE_KERNELSU:-false}" == "true" && "${ADD_KPROBES_CONFIG:-false}" == "true" ]]; then
+            echo "Enabling KPROBES configuration..."
+            
+            set_config CONFIG_MODULES y
+            set_config CONFIG_KPROBES y
+            set_config CONFIG_HAVE_KPROBES y
+            set_config CONFIG_KPROBE_EVENTS y
+            set_config CONFIG_KSU_KPROBE_HOOKS y
           fi
 
           if [[ "${ENABLE_KERNELSU:-false}" == "true" && "${KSU_HOOKS_PATCH:-false}" == "true" ]]; then
