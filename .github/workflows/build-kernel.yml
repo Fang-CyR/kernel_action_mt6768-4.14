@@ -789,16 +789,3 @@ jobs:
           path: kernel_workspace/boot.img
           
           
-          
-          
-          
-- ubah agar menjadi merlin dan lancelot aja
-- ubah agar R di awal, lalu S
-dan, ini kan root only yaa, sekarang buat agar bisa root/non root
-jadi saat klik run pilihan nya jadi :
-
-Select kernel vendor:* pilihan nya R/S
-
-Select device:* pilihan nya lancelot/merlin
-
-Select root:* pilihan nya Without Root/KernelSU-Next
