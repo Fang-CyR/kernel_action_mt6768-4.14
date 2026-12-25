@@ -1,4 +1,3 @@
-
 name: Build Kernel
 
 on:
@@ -8,10 +7,10 @@ on:
         description: "Select kernel vendor:"
         required: true
         type: choice
-        default: S
+        default: R
         options:
-          - S
           - R
+          - S
 
       select_device:
         description: "Select device:"
@@ -20,7 +19,15 @@ on:
         options:
           - lancelot
           - merlin
-          - selene
+
+      select_root:
+        description: "Select root:"
+        required: true
+        type: choice
+        default: Without Root
+        options:
+          - Without Root
+          - KernelSU-Next
 
 jobs:
   generate-build-matrix:
@@ -30,14 +37,19 @@ jobs:
       matrix: ${{ steps.set.outputs.matrix }}
     steps:
       - id: set
-        name: Generate KernelSU-Next Legacy target
+        name: Generate build target
         shell: bash
         run: |
           set -euo pipefail
-          echo 'matrix={"target":["ksun"]}' >> "$GITHUB_OUTPUT"
+
+          if [[ "${{ inputs.select_root }}" == "KernelSU-Next" ]]; then
+            echo 'matrix={"target":["ksun"]}' >> "$GITHUB_OUTPUT"
+          else
+            echo 'matrix={"target":["nonroot"]}' >> "$GITHUB_OUTPUT"
+          fi
 
   build:
-    name: Build ${{ matrix.target }}-${{ inputs.select_vendor }} for ${{ inputs.select_device }}
+    name: Build ${{ inputs.select_vendor }}-${{ inputs.select_device }}-${{ matrix.target }}
     needs: generate-build-matrix
     runs-on: ubuntu-24.04
 
@@ -64,17 +76,17 @@ jobs:
           set -euo pipefail
 
           case "${{ inputs.select_vendor }}" in
-            S)
-              CONFIG_FILE="config-S-ksun.env"
-              KERNEL_REPO="https://github.com/Fang-CyR/android_kernel_xiaomi_mt6768-s.git"
-              ANDROID_TAG="[4.14-S-KSUN]"
-              KERNEL_BRANDING="Python-S_Vendor"
-              ;;
             R)
               CONFIG_FILE="config-R-ksun.env"
               KERNEL_REPO="https://github.com/Fang-CyR/android_kernel_xiaomi_mt6768-r.git"
-              ANDROID_TAG="[4.14-R-KSUN]"
+              ANDROID_TAG="[4.14-R]"
               KERNEL_BRANDING="Python-R_Vendor"
+              ;;
+            S)
+              CONFIG_FILE="config-S-ksun.env"
+              KERNEL_REPO="https://github.com/Fang-CyR/android_kernel_xiaomi_mt6768-s.git"
+              ANDROID_TAG="[4.14-S]"
+              KERNEL_BRANDING="Python-S_Vendor"
               ;;
             *)
               echo "ERROR: Invalid vendor selection"
@@ -92,21 +104,34 @@ jobs:
           grep -v -E '^[[:space:]]*(#|$)' "$CONFIG_FILE" \
             | sed 's/[[:space:]]#.*$//' >> "$GITHUB_ENV"
 
+          if [[ "${{ inputs.select_root }}" == "KernelSU-Next" ]]; then
+            ENABLE_KERNELSU=true
+            UPLOADNAME="-KernelSU-Next-Legacy"
+          else
+            ENABLE_KERNELSU=false
+            UPLOADNAME="-Without-Root"
+          fi
+
           {
             echo "KERNEL_SOURCE=$KERNEL_REPO"
             echo "KERNEL_VENDOR=${{ inputs.select_vendor }}"
             echo "ANDROID_TAG=$ANDROID_TAG"
             echo "KERNEL_BRANDING=$KERNEL_BRANDING"
             echo "OLD_ANDROID_SUPPORT=false"
-            echo "UPLOADNAME=-KernelSU-Next-Legacy"
+            echo "ENABLE_KERNELSU=$ENABLE_KERNELSU"
+            echo "UPLOADNAME=$UPLOADNAME"
+            echo "ROOT_MODE=${{ inputs.select_root }}"
           } >> "$GITHUB_ENV"
 
           echo "================================"
           echo "Vendor: ${{ inputs.select_vendor }}"
+          echo "Device: ${{ inputs.select_device }}"
+          echo "Root: ${{ inputs.select_root }}"
           echo "Config: $CONFIG_FILE"
           echo "Repository: $KERNEL_REPO"
+          echo "KernelSU: $ENABLE_KERNELSU"
           echo "Branding: $KERNEL_BRANDING"
-          echo "Artifact: $ANDROID_TAG"
+          echo "Artifact: $ANDROID_TAG$UPLOADNAME"
           echo "================================"
 
       # ==========================================
@@ -430,11 +455,11 @@ jobs:
             set_config CONFIG_KSU_FEATURE_ADBROOT y
           fi
 
-          if [[ "${KSU_HOOKS_PATCH:-false}" == "true" ]]; then
+          if [[ "${ENABLE_KERNELSU:-false}" == "true" && "${KSU_HOOKS_PATCH:-false}" == "true" ]]; then
             git apply "$GITHUB_WORKSPACE/patches/KSU_HOOKS_PATCH.patch"
           fi
 
-          if [[ "${KSU_REVERT:-false}" == "true" ]]; then
+          if [[ "${ENABLE_KERNELSU:-false}" == "true" && "${KSU_REVERT:-false}" == "true" ]]; then
             git apply "$GITHUB_WORKSPACE/patches/KSU_REVERT.patch"
           fi
 
@@ -762,3 +787,18 @@ jobs:
         with:
           name: boot${{ env.LOCALVERSION }}${{ env.UPLOADNAME }}-${{ env.DEVICE }}-${{ env.BUILD_TIME }}
           path: kernel_workspace/boot.img
+          
+          
+          
+          
+          
+- ubah agar menjadi merlin dan lancelot aja
+- ubah agar R di awal, lalu S
+dan, ini kan root only yaa, sekarang buat agar bisa root/non root
+jadi saat klik run pilihan nya jadi :
+
+Select kernel vendor:* pilihan nya R/S
+
+Select device:* pilihan nya lancelot/merlin
+
+Select root:* pilihan nya Without Root/KernelSU-Next
