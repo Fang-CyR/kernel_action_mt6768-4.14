@@ -1,3 +1,4 @@
+
 name: Build Kernel
 
 on:
@@ -106,9 +107,11 @@ jobs:
 
           if [[ "${{ inputs.select_root }}" == "KernelSU-Next" ]]; then
             ENABLE_KERNELSU=true
-            UPLOADNAME="-KernelSU-Next-Legacy"
+            ENABLE_SUSFS=true
+            UPLOADNAME="-KernelSU-Next-SUSFS"
           else
             ENABLE_KERNELSU=false
+            ENABLE_SUSFS=false
             UPLOADNAME="-Without-Root"
           fi
 
@@ -119,6 +122,7 @@ jobs:
             echo "KERNEL_BRANDING=$KERNEL_BRANDING"
             echo "OLD_ANDROID_SUPPORT=false"
             echo "ENABLE_KERNELSU=$ENABLE_KERNELSU"
+            echo "ENABLE_SUSFS=$ENABLE_SUSFS"
             echo "UPLOADNAME=$UPLOADNAME"
             echo "ROOT_MODE=${{ inputs.select_root }}"
           } >> "$GITHUB_ENV"
@@ -130,6 +134,7 @@ jobs:
           echo "Config: $CONFIG_FILE"
           echo "Repository: $KERNEL_REPO"
           echo "KernelSU: $ENABLE_KERNELSU"
+          echo "SUSFS: $ENABLE_SUSFS"
           echo "Branding: $KERNEL_BRANDING"
           echo "Artifact: $ANDROID_TAG$UPLOADNAME"
           echo "================================"
@@ -408,6 +413,114 @@ jobs:
           echo "KernelSU-Next Legacy setup completed."
 
       # ==========================================
+      # NEXT-SUSFS
+      # ==========================================
+
+      - name: Download Next-SuSFS
+        if: env.ENABLE_SUSFS == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          cd "$GITHUB_WORKSPACE/kernel_workspace"
+
+          SUSFS_REPO="https://github.com/Edhic1/Next-SuSFS.git"
+          SUSFS_BRANCH="MrShockWAVEE--SUSFS"
+
+          echo "Downloading Next-SuSFS..."
+          git clone --depth=1 \
+            --branch "$SUSFS_BRANCH" \
+            "$SUSFS_REPO" Next-SuSFS
+
+          SUSFS_DIR="$GITHUB_WORKSPACE/kernel_workspace/Next-SuSFS"
+
+          echo "Checking SUSFS files..."
+
+          REQUIRED_FILES=(
+            "kernel_patches/KernelSU/10_enable_susfs_for_ksu.patch"
+            "kernel_patches/50_add_susfs_in_kernel-4.14.patch"
+          )
+
+          for file in "${REQUIRED_FILES[@]}"; do
+            if [[ ! -s "$SUSFS_DIR/$file" ]]; then
+              echo "ERROR: Missing SUSFS file: $file"
+              exit 1
+            fi
+          done
+
+          test -d "$SUSFS_DIR/kernel_patches/fs"
+          test -d "$SUSFS_DIR/kernel_patches/include/linux"
+
+          echo "Next-SuSFS download completed."
+
+      # ==========================================
+      # APPLY NEXT-SUSFS
+      # ==========================================
+
+      - name: Apply Next-SuSFS patches
+        if: env.ENABLE_SUSFS == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          KERNEL_DIR="$GITHUB_WORKSPACE/kernel_workspace/android-kernel"
+          SUSFS_DIR="$GITHUB_WORKSPACE/kernel_workspace/Next-SuSFS"
+
+          cd "$KERNEL_DIR"
+
+          echo "================================"
+          echo "Applying Next-SuSFS for 4.14"
+          echo "================================"
+
+          # Locate KernelSU-Next root
+          if [[ -d "KernelSU-Next" ]]; then
+            KSU_DIR="$KERNEL_DIR/KernelSU-Next"
+          elif [[ -d "drivers/kernelsu" ]]; then
+            KSU_DIR="$KERNEL_DIR/drivers/kernelsu"
+          else
+            echo "ERROR: KernelSU-Next directory not found."
+            exit 1
+          fi
+
+          echo "KernelSU directory: $KSU_DIR"
+
+          # Copy SUSFS support files
+          cp -av "$SUSFS_DIR/kernel_patches/fs/." fs/
+          cp -av "$SUSFS_DIR/kernel_patches/include/linux/." include/linux/
+
+          # Apply KernelSU integration patch
+          echo "Applying KernelSU SUSFS patch..."
+
+          patch --batch --forward --dry-run \
+            -d "$KSU_DIR" -p1 \
+            < "$SUSFS_DIR/kernel_patches/KernelSU/10_enable_susfs_for_ksu.patch"
+
+          patch --batch --forward \
+            -d "$KSU_DIR" -p1 \
+            < "$SUSFS_DIR/kernel_patches/KernelSU/10_enable_susfs_for_ksu.patch"
+
+          # Apply Linux 4.14 patch
+          echo "Applying Linux 4.14 SUSFS patch..."
+
+          patch --batch --forward --dry-run -p1 \
+            < "$SUSFS_DIR/kernel_patches/50_add_susfs_in_kernel-4.14.patch"
+
+          patch --batch --forward -p1 \
+            < "$SUSFS_DIR/kernel_patches/50_add_susfs_in_kernel-4.14.patch"
+
+          # Verify files
+          test -s fs/susfs.c
+          test -s include/linux/susfs.h
+
+          echo "===== SUSFS VERSION ====="
+
+          grep -n 'SUSFS_VERSION' include/linux/susfs.h || true
+
+          echo "================================"
+          echo "Next-SuSFS patches applied."
+          echo "================================"
+
+      # ==========================================
       # KERNEL CONFIGURATION
       # ==========================================
 
@@ -439,6 +552,10 @@ jobs:
             fi
           }
 
+          # ======================================
+          # KERNELSU CONFIGURATION
+          # ======================================
+
           if [[ "${ENABLE_KERNELSU:-false}" == "true" ]]; then
             echo "Enabling KernelSU-Next Legacy options..."
 
@@ -455,6 +572,23 @@ jobs:
             set_config CONFIG_KSU_FEATURE_ADBROOT y
           fi
 
+          # ======================================
+          # SUSFS CONFIGURATION
+          # ======================================
+
+          if [[ "${ENABLE_SUSFS:-false}" == "true" ]]; then
+            echo "Enabling SUSFS..."
+
+            set_config CONFIG_KSU_SUSFS y
+            set_config CONFIG_KSU_SUSFS_HAS_MAGIC_MOUNT y
+
+            echo "SUSFS core configuration enabled."
+          fi
+
+          # ======================================
+          # OPTIONAL KSU PATCHES
+          # ======================================
+
           if [[ "${ENABLE_KERNELSU:-false}" == "true" && "${KSU_HOOKS_PATCH:-false}" == "true" ]]; then
             git apply "$GITHUB_WORKSPACE/patches/KSU_HOOKS_PATCH.patch"
           fi
@@ -463,11 +597,19 @@ jobs:
             git apply "$GITHUB_WORKSPACE/patches/KSU_REVERT.patch"
           fi
 
+          # ======================================
+          # OVERLAYFS
+          # ======================================
+
           if [[ "${ADD_OVERLAYFS_CONFIG:-false}" == "true" ]]; then
             set_config CONFIG_OVERLAY_FS y
             set_config CONFIG_OVERLAY_FS_REDIRECT_DIR y
             set_config CONFIG_OVERLAY_FS_INDEX y
           fi
+
+          # ======================================
+          # APATCH
+          # ======================================
 
           if [[ "${ADD_APATCH_SUPPORT:-false}" == "true" ]]; then
             set_config CONFIG_DEBUG_KERNEL y
@@ -483,6 +625,10 @@ jobs:
             fi
           fi
 
+          # ======================================
+          # DISABLE LTO
+          # ======================================
+
           if [[ "${DISABLE_LTO:-false}" == "true" ]]; then
             set_config CONFIG_LTO n
             set_config CONFIG_LTO_CLANG n
@@ -490,14 +636,26 @@ jobs:
             set_config CONFIG_LTO_NONE y
           fi
 
+          # ======================================
+          # DISABLE WERROR
+          # ======================================
+
           if [[ "${DISABLE_CC_WERROR:-false}" == "true" ]]; then
             set_config CONFIG_CC_WERROR n
           fi
+
+          # ======================================
+          # OLD ANDROID SUPPORT
+          # ======================================
 
           if [[ "${OLD_ANDROID_SUPPORT:-false}" == "true" ]]; then
             git apply "$GITHUB_WORKSPACE/patches/OLD_ANDROID_SUPPORT.patch"
             set_config CONFIG_MMC_CRYPTO_LEGACY y
           fi
+
+          # ======================================
+          # WIFI SPEED FIX
+          # ======================================
 
           if [[ "${FIX_WIFI_SPEED:-false}" == "true" ]]; then
             rm -rf drivers/misc/mediatek/connectivity
@@ -506,10 +664,14 @@ jobs:
               drivers/misc/mediatek/connectivity
           fi
 
-          echo "===== KernelSU config ====="
+          echo "===== KERNELSU CONFIG ====="
 
           grep -E '^(CONFIG_(KSU|KPROBES|HAVE_KPROBES|KPROBE_EVENTS|MODULES))=' \
             "$DEFCONFIG" || true
+
+          echo "===== SUSFS CONFIG ====="
+
+          grep -E '^CONFIG_KSU_SUSFS' "$DEFCONFIG" || true
 
       # ==========================================
       # CCACHE
@@ -558,19 +720,58 @@ jobs:
           make -j"$(nproc --all)" CC=clang O=out ARCH="$KERNEL_ARCH" \
             ${EXTRA_CMDS:-} "${DEVICE}_defconfig"
 
-          # Set kernel branding according to vendor
+          # Kernel branding
           scripts/config --file out/.config \
             --set-str LOCALVERSION "-${KERNEL_BRANDING}"
 
-          # Disable automatic Git version suffix
           scripts/config --file out/.config \
             --disable LOCALVERSION_AUTO
 
           # Normalize configuration
           make CC=clang O=out ARCH="$KERNEL_ARCH" olddefconfig
 
-          echo "===== Final kernel branding ====="
+          # Verify KernelSU
+          if [[ "${ENABLE_KERNELSU:-false}" == "true" ]]; then
+            echo "===== KERNELSU FINAL CONFIG ====="
+
+            grep -E '^(CONFIG_KSU|CONFIG_KPROBES|CONFIG_KPROBE_EVENTS|CONFIG_MODULES)=' \
+              out/.config || true
+
+            grep -q '^CONFIG_KSU=y$' out/.config || {
+              echo "ERROR: CONFIG_KSU is not enabled!"
+              exit 1
+            }
+          fi
+
+          # Verify SUSFS
+          if [[ "${ENABLE_SUSFS:-false}" == "true" ]]; then
+            echo "===== SUSFS FINAL CONFIG ====="
+
+            grep -E '^CONFIG_KSU_SUSFS.*=|^# CONFIG_KSU_SUSFS.* is not set' \
+              out/.config || true
+
+            grep -q '^CONFIG_KSU_SUSFS=y$' out/.config || {
+              echo "ERROR: CONFIG_KSU_SUSFS is not enabled!"
+              exit 1
+            }
+
+            grep -q '^CONFIG_KSU_SUSFS_HAS_MAGIC_MOUNT=y$' out/.config || {
+              echo "ERROR: SUSFS Magic Mount support is not enabled!"
+              exit 1
+            }
+
+            test -s fs/susfs.c
+            test -s include/linux/susfs.h
+
+            echo "SUSFS verification successful."
+          fi
+
+          echo "===== FINAL KERNEL BRANDING ====="
           grep '^CONFIG_LOCALVERSION=' out/.config || true
+
+          # ======================================
+          # COMPILE
+          # ======================================
 
           if [[ "${ENABLE_CCACHE:-false}" == "true" ]]; then
             if [[ "$USE_GCC" == "true" ]]; then
@@ -787,5 +988,3 @@ jobs:
         with:
           name: boot${{ env.LOCALVERSION }}${{ env.UPLOADNAME }}-${{ env.DEVICE }}-${{ env.BUILD_TIME }}
           path: kernel_workspace/boot.img
-          
-          
