@@ -505,7 +505,7 @@ jobs:
             set_config CONFIG_MODULES y
             set_config CONFIG_KPROBES y
             set_config CONFIG_KPROBE_EVENTS y
-            set_config CONFIG_KSU_KPROBE_HOOKS y
+            set_config CONFIG_KSU_KPROBE_HOOK y
             set_config CONFIG_KSU y
 
             echo "KernelSU-Next KPROBE configuration added."
@@ -638,27 +638,26 @@ jobs:
           # ========================================
 
           if [[ "$ROOT_TYPE" == "ksu-next" ]]; then
+            echo "===== VERIFY KERNELSU-NEXT KPROBE ====="
 
-echo "===== VERIFY KERNELSU-NEXT KPROBE ====="
+            REQUIRED_CONFIGS=(
+              CONFIG_KSU
+              CONFIG_KPROBES
+              CONFIG_KPROBE_EVENTS
+              CONFIG_KSU_KPROBE_HOOK
+            )
 
-check_config() {
-    local config="$1"
+            for config in "${REQUIRED_CONFIGS[@]}"; do
+              if ! grep -qx "${config}=y" out/.config; then
+                echo "ERROR: $config is not enabled!"
+                grep -E 'CONFIG_(KSU|KPROBE)' out/.config || true
+                exit 1
+              fi
 
-    if grep -qE "^${config}=y$" "$CONFIG_FILE_PATH"; then
-        echo "[OK] ${config}=y"
-    else
-        echo "[ERROR] ${config} is not enabled!"
-        return 1
-    fi
-}
+              echo "[OK] $config=y"
+            done
 
-check_config CONFIG_KSU || exit 1
-check_config CONFIG_KPROBES || exit 1
-check_config CONFIG_KPROBE_EVENTS || exit 1
-check_config CONFIG_KSU_KPROBES_HOOK || exit 1
-
-echo "[OK] KernelSU-Next Kprobe configuration verified."
-
+            echo "KernelSU-Next KPROBE configuration verified."
           fi
 
           echo "===== FINAL KERNEL BRANDING ====="
