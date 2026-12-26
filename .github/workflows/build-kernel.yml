@@ -8,7 +8,7 @@ on:
         description: "Select kernel vendor:"
         required: true
         type: choice
-        default: R
+        default: S
         options:
           - R
           - S
@@ -109,7 +109,7 @@ jobs:
           fi
 
           echo "Loading configuration: $CONFIG_FILE"
-          
+
           set -a
           source "$CONFIG_FILE"
           set +a
@@ -122,12 +122,20 @@ jobs:
               ENABLE_KERNELSU=true
               ROOT_TYPE=sukisu
               UPLOADNAME="-SukiSU-Nova"
+
+              SUKISU_SETUP_SOURCE="https://git.zako.shirkneko.top:20004/shirkneko/SukiSU/raw/branch/main/kernel/setup.sh"
+              SUKISU_BRANCH="builtin-new"
+
               KPM_ENABLED=false
               ;;
             "Without Root")
               ENABLE_KERNELSU=false
               ROOT_TYPE=nonroot
               UPLOADNAME="-Without-Root"
+
+              SUKISU_SETUP_SOURCE=""
+              SUKISU_BRANCH=""
+
               KPM_ENABLED=false
               ;;
             *)
@@ -136,34 +144,37 @@ jobs:
               ;;
           esac
 
-          if [[ "$ROOT_TYPE" == "sukisu" && "${KPM_SUPPORT:-false}" == "true" ]]; then
-            KPM_ENABLED=true
-          fi
-
           {
             echo "KERNEL_SOURCE=$KERNEL_REPO"
             echo "KERNEL_VENDOR=${{ inputs.select_vendor }}"
             echo "ANDROID_TAG=$ANDROID_TAG"
             echo "KERNEL_BRANDING=$KERNEL_BRANDING"
             echo "OLD_ANDROID_SUPPORT=false"
+
             echo "ENABLE_KERNELSU=$ENABLE_KERNELSU"
             echo "ROOT_TYPE=$ROOT_TYPE"
             echo "UPLOADNAME=$UPLOADNAME"
+
             echo "KPM_ENABLED=$KPM_ENABLED"
             echo "ROOT_MODE=${{ inputs.select_root }}"
+
+            echo "SUKISU_SETUP_SOURCE=$SUKISU_SETUP_SOURCE"
+            echo "SUKISU_BRANCH=$SUKISU_BRANCH"
           } >> "$GITHUB_ENV"
 
           echo "================================"
-          echo "Vendor: ${{ inputs.select_vendor }}"
-          echo "Device: ${{ inputs.select_device }}"
-          echo "Root: ${{ inputs.select_root }}"
-          echo "Root type: $ROOT_TYPE"
-          echo "Config: $CONFIG_FILE"
-          echo "Repository: $KERNEL_REPO"
-          echo "SukiSU: $ENABLE_KERNELSU"
-          echo "KPM: $KPM_ENABLED"
-          echo "Branding: $KERNEL_BRANDING"
-          echo "Artifact: $ANDROID_TAG$UPLOADNAME"
+          echo "Vendor        : ${{ inputs.select_vendor }}"
+          echo "Device        : ${{ inputs.select_device }}"
+          echo "Root          : ${{ inputs.select_root }}"
+          echo "Root type     : $ROOT_TYPE"
+          echo "Config        : $CONFIG_FILE"
+          echo "Repository    : $KERNEL_REPO"
+          echo "SukiSU        : $ENABLE_KERNELSU"
+          echo "SukiSU branch : $SUKISU_BRANCH"
+          echo "SukiSU mode   : builtin-new"
+          echo "KPM           : $KPM_ENABLED"
+          echo "Branding      : $KERNEL_BRANDING"
+          echo "Artifact      : $ANDROID_TAG$UPLOADNAME"
           echo "================================"
 
       # ==========================================
@@ -410,7 +421,7 @@ jobs:
           echo "HAVE_SOURCE_BOOT_IMAGE=true" >> "$GITHUB_ENV"
 
       # ==========================================
-      # SUKISU-NOVA BUILT-IN
+      # SUKISU-NOVA BUILTIN-NEW
       # ==========================================
 
       - name: Setup SukiSU-Nova Built-in
@@ -421,23 +432,52 @@ jobs:
 
           cd "$GITHUB_WORKSPACE/kernel_workspace/android-kernel"
 
-          echo "Installing SukiSU-Nova..."
+          echo "===== INSTALLING SUKISU-NOVA ====="
 
-          curl -fL --retry 3 "$SUKISU_SETUP_SOURCE" \
+          echo "Source: $SUKISU_SETUP_SOURCE"
+          echo "Mode  : builtin-new"
+
+          curl -fL --retry 3 --retry-delay 3 \
+            "$SUKISU_SETUP_SOURCE" \
             -o /tmp/sukisu-setup.sh
 
-          chmod +x /tmp/sukisu-setup.sh
-          bash /tmp/sukisu-setup.sh "$SUKISU_BRANCH"
+          test -s /tmp/sukisu-setup.sh
+
+          echo "===== RUNNING BUILTIN-NEW SETUP ====="
+
+          bash /tmp/sukisu-setup.sh builtin-new
+
+          echo "===== VERIFYING SUKISU SOURCE ====="
 
           test -d drivers/kernelsu || {
-            echo "ERROR: SukiSU driver not found"
+            echo "ERROR: drivers/kernelsu not found"
             exit 1
           }
 
-          grep -n "kernelsu" drivers/Makefile || true
-          grep -n "kernelsu/Kconfig" drivers/Kconfig || true
+          test -f drivers/kernelsu/Kconfig || {
+            echo "ERROR: SukiSU Kconfig missing"
+            exit 1
+          }
 
-          echo "SukiSU-Nova setup completed."
+          test -f drivers/kernelsu/Makefile || {
+            echo "ERROR: SukiSU Makefile missing"
+            exit 1
+          }
+
+          grep -n "kernelsu" drivers/Makefile || {
+            echo "ERROR: SukiSU Makefile entry missing"
+            exit 1
+          }
+
+          grep -n "kernelsu/Kconfig" drivers/Kconfig || {
+            echo "ERROR: SukiSU Kconfig entry missing"
+            exit 1
+          }
+
+          echo "================================"
+          echo "SukiSU-Nova integration OK"
+          echo "Mode: builtin-new"
+          echo "================================"
 
       # ==========================================
       # KERNEL CONFIGURATION
@@ -472,22 +512,18 @@ jobs:
           }
 
           # ========================================
-          # SUKISU-NOVA CONFIGURATION
+          # SUKISU-NOVA BUILTIN-NEW CONFIGURATION
           # ========================================
 
           if [[ "$ROOT_TYPE" == "sukisu" ]]; then
-            echo "Configuring SukiSU-Nova..."
+            echo "===== CONFIGURING SUKISU-NOVA ====="
 
-            set_config CONFIG_MODULES y
             set_config CONFIG_KSU y
+            set_config CONFIG_KPROBES y
+            set_config CONFIG_KRETPROBES y
+            set_config CONFIG_EXT4_FS y
 
-            if [[ "$KPM_ENABLED" == "true" ]]; then
-              echo "Enabling KPM configuration..."
-
-              set_config CONFIG_KPM y
-              set_config CONFIG_KALLSYMS y
-              set_config CONFIG_KALLSYMS_ALL y
-            fi
+            echo "SukiSU-Nova builtin-new selected"
           fi
 
           # ========================================
@@ -557,9 +593,9 @@ jobs:
               drivers/misc/mediatek/connectivity
           fi
 
-          echo "===== Root configuration ====="
+          echo "===== ROOT CONFIGURATION IN DEFCONFIG ====="
 
-          grep -E '^(CONFIG_(KSU|KPM|KALLSYMS|KALLSYMS_ALL|MODULES))=' \
+          grep -E '^(CONFIG_(KSU|KPM|KPROBES|KRETPROBES|EXT4_FS|KALLSYMS|KALLSYMS_ALL|MODULES))=' \
             "$DEFCONFIG" || true
 
       # ==========================================
@@ -601,8 +637,20 @@ jobs:
           export KBUILD_BUILD_USER="FangCyR"
           export KBUILD_BUILD_TIMESTAMP="$(date '+%a %b %d %H:%M:%S WIB %Y')"
 
-          make -j"$(nproc --all)" CC=clang O=out ARCH="$KERNEL_ARCH" \
-            ${EXTRA_CMDS:-} "${DEVICE}_defconfig"
+          # ========================================
+          # GENERATE DEFCONFIG
+          # ========================================
+
+          make -j"$(nproc --all)" \
+            CC=clang \
+            O=out \
+            ARCH="$KERNEL_ARCH" \
+            ${EXTRA_CMDS:-} \
+            "${DEVICE}_defconfig"
+
+          # ========================================
+          # KERNEL BRANDING
+          # ========================================
 
           scripts/config --file out/.config \
             --set-str LOCALVERSION "-${KERNEL_BRANDING}"
@@ -610,26 +658,74 @@ jobs:
           scripts/config --file out/.config \
             --disable LOCALVERSION_AUTO
 
+          # ========================================
+          # FINALIZE CONFIGURATION
+          # ========================================
+
           make CC=clang O=out ARCH="$KERNEL_ARCH" olddefconfig
 
-          echo "===== Final kernel branding ====="
+          # ========================================
+          # VALIDATE SUKISU-NOVA
+          # ========================================
+
+          if [[ "$ROOT_TYPE" == "sukisu" ]]; then
+            echo "===== VALIDATING SUKISU-NOVA ====="
+
+            CONFIG_FILE="out/.config"
+
+            check_config() {
+              local key="$1"
+
+              if ! grep -q "^${key}=y$" "$CONFIG_FILE"; then
+                echo "ERROR: ${key} is not enabled!"
+                exit 1
+              fi
+
+              echo "[OK] ${key}=y"
+            }
+
+            check_config CONFIG_KSU
+            check_config CONFIG_KPROBES
+            check_config CONFIG_KRETPROBES
+            check_config CONFIG_EXT4_FS
+
+            echo "===== SUKISU-NOVA VALIDATION PASSED ====="
+          fi
+
+          echo "===== FINAL KERNEL BRANDING ====="
           grep '^CONFIG_LOCALVERSION=' out/.config || true
 
-          echo "===== Final root config ====="
-          grep -E '^(CONFIG_(KSU|KPM|KALLSYMS|KALLSYMS_ALL|MODULES))=' \
+          echo "===== FINAL ROOT CONFIG ====="
+          grep -E '^(CONFIG_(KSU|KPM|KPROBES|KRETPROBES|EXT4_FS|KALLSYMS|KALLSYMS_ALL|MODULES))=' \
             out/.config || true
+
+          # ========================================
+          # COMPILE KERNEL
+          # ========================================
 
           if [[ "${ENABLE_CCACHE:-false}" == "true" ]]; then
             if [[ "$USE_GCC" == "true" ]]; then
-              make -j"$(nproc --all)" CC="ccache gcc" O=out ARCH="$KERNEL_ARCH" ${EXTRA_CMDS:-}
+              make -j"$(nproc --all)" \
+                CC="ccache gcc" \
+                O=out ARCH="$KERNEL_ARCH" \
+                ${EXTRA_CMDS:-}
             else
-              make -j"$(nproc --all)" CC="ccache clang" O=out ARCH="$KERNEL_ARCH" ${EXTRA_CMDS:-}
+              make -j"$(nproc --all)" \
+                CC="ccache clang" \
+                O=out ARCH="$KERNEL_ARCH" \
+                ${EXTRA_CMDS:-}
             fi
           else
             if [[ "$USE_GCC" == "true" ]]; then
-              make -j"$(nproc --all)" CC=gcc O=out ARCH="$KERNEL_ARCH" ${EXTRA_CMDS:-}
+              make -j"$(nproc --all)" \
+                CC=gcc \
+                O=out ARCH="$KERNEL_ARCH" \
+                ${EXTRA_CMDS:-}
             else
-              make -j"$(nproc --all)" CC=clang O=out ARCH="$KERNEL_ARCH" ${EXTRA_CMDS:-}
+              make -j"$(nproc --all)" \
+                CC=clang \
+                O=out ARCH="$KERNEL_ARCH" \
+                ${EXTRA_CMDS:-}
             fi
           fi
 
