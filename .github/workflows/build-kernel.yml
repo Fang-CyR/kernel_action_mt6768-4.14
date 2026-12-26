@@ -8,7 +8,7 @@ on:
         description: "Select kernel vendor:"
         required: true
         type: choice
-        default: R
+        default: S
         options:
           - R
           - S
@@ -76,7 +76,7 @@ jobs:
       - uses: actions/checkout@v5
 
       # ==========================================
-      # PREPARE ENVIRONMENT / SELECT VENDOR
+      # PREPARE ENVIRONMENT
       # ==========================================
 
       - name: Prepare environment
@@ -98,17 +98,15 @@ jobs:
               KERNEL_BRANDING="Python-S_Vendor"
               ;;
             *)
-              echo "ERROR: Invalid vendor selection"
+              echo "ERROR: Invalid vendor"
               exit 1
               ;;
           esac
 
           if [[ ! -f "$CONFIG_FILE" ]]; then
-            echo "ERROR: $CONFIG_FILE not found!"
+            echo "ERROR: $CONFIG_FILE not found"
             exit 1
           fi
-
-          echo "Loading configuration: $CONFIG_FILE"
 
           set -a
           source "$CONFIG_FILE"
@@ -156,19 +154,11 @@ jobs:
             echo "ROOT_MODE=${{ inputs.select_root }}"
           } >> "$GITHUB_ENV"
 
-          echo "================================"
           echo "Vendor: ${{ inputs.select_vendor }}"
-          echo "Device: ${{ inputs.select_device }}"
-          echo "Root: ${{ inputs.select_root }}"
-          echo "Root type: $ROOT_TYPE"
-          echo "Config: $CONFIG_FILE"
-          echo "Repository: $KERNEL_REPO"
-          echo "KernelSU-Next: $ENABLE_KERNELSU"
-          echo "Kprobe: ${KSU_NEXT_KPROBE:-false}"
-          echo "KPM: $KPM_ENABLED"
+          echo "Device: $DEVICE"
+          echo "Root: $ROOT_TYPE"
+          echo "Kernel: $KERNEL_REPO"
           echo "Branding: $KERNEL_BRANDING"
-          echo "Artifact: $ANDROID_TAG$UPLOADNAME"
-          echo "================================"
 
       # ==========================================
       # BUILD SPACE
@@ -249,7 +239,7 @@ jobs:
       # ==========================================
 
       - name: Download Clang
-        if: env.USE_CLANG == 'true' && env.USE_GCC != 'true'
+        if: env.USE_CLANG == 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -295,17 +285,17 @@ jobs:
           fi
 
           test -x clang/bin/clang || {
-            echo "ERROR: clang/bin/clang not found."
+            echo "ERROR: clang/bin/clang not found"
             find clang -maxdepth 3 -type f | head -80
             exit 1
           }
 
       # ==========================================
-      # DOWNLOAD GCC
+      # DOWNLOAD GCC CROSS COMPILERS
       # ==========================================
 
       - name: Download GCC
-        if: env.USE_GCC == 'true' && env.USE_CLANG != 'true'
+        if: env.USE_GCC_64 == 'true' || env.USE_GCC_32 == 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -389,9 +379,6 @@ jobs:
 
           cd "$GITHUB_WORKSPACE/kernel_workspace"
 
-          echo "Cloning $KERNEL_SOURCE"
-          echo "Branch: $KERNEL_SOURCE_BRANCH"
-
           git clone --recursive --depth=1 -b "$KERNEL_SOURCE_BRANCH" \
             "$KERNEL_SOURCE" android-kernel
 
@@ -413,10 +400,10 @@ jobs:
           echo "FORMAT_MKBOOTING=$(tools/unpack_bootimg.py --boot_img=boot-source.img --format mkbootimg)" >> "$GITHUB_ENV"
           echo "HAVE_SOURCE_BOOT_IMAGE=true" >> "$GITHUB_ENV"
 
+      # ==========================================
+      # KERNELSU-NEXT LEGACY
+      # ==========================================
 
-      # ==========================================
-      # KERNELSU-NEXT BUILT-IN
-      # ==========================================
       - name: Setup KernelSU-Next Built-in
         if: env.ROOT_TYPE == 'ksu-next'
         shell: bash
@@ -425,11 +412,7 @@ jobs:
 
           cd "$GITHUB_WORKSPACE/kernel_workspace/android-kernel"
 
-          echo "========================================"
-          echo "Installing KernelSU-Next"
-          echo "Integration: Automatically with kprobe"
-          echo "Branch: $KSU_NEXT_BRANCH"
-          echo "========================================"
+          echo "===== INSTALL KERNELSU-NEXT LEGACY ====="
 
           curl -fL --retry 5 --retry-all-errors \
             "$KSU_NEXT_SETUP_SOURCE" \
@@ -439,29 +422,27 @@ jobs:
 
           bash /tmp/ksu-next-setup.sh "$KSU_NEXT_BRANCH"
 
-          echo "===== VERIFY KERNELSU-NEXT INSTALLATION ====="
+          echo "===== VERIFY INSTALLATION ====="
 
-          if [ -d KernelSU-Next ]; then
-            echo "[OK] KernelSU-Next repository found"
-          else
-            echo "[ERROR] KernelSU-Next repository missing"
+          if [[ ! -d KernelSU-Next ]]; then
+            echo "ERROR: KernelSU-Next repository missing"
+            find . -maxdepth 3 -iname '*kernelsu*' -print
             exit 1
           fi
 
-          if [ -e drivers/kernelsu ] || [ -L drivers/kernelsu ]; then
-            echo "[OK] KernelSU integration path found"
-          else
-            echo "[ERROR] KernelSU integration path missing"
-            echo "Checking generated directories..."
-            find . -maxdepth 4 \( -iname '*kernelsu*' -o -iname '*ksu*' \) -print
+          if [[ ! -e drivers/kernelsu && ! -L drivers/kernelsu ]]; then
+            echo "ERROR: drivers/kernelsu integration missing"
+            find . -maxdepth 4 -iname '*kernelsu*' -print
             exit 1
           fi
 
-          echo "===== KERNELSU INTEGRATION REFERENCES ====="
+          echo "[OK] KernelSU-Next repository found"
+          echo "[OK] KernelSU integration found"
+
           grep -n "kernelsu" drivers/Makefile || true
           grep -n "kernelsu/Kconfig" drivers/Kconfig || true
 
-          echo "[OK] KernelSU-Next installation completed."
+          echo "[SUCCESS] KernelSU-Next setup completed"
 
       # ==========================================
       # KERNEL CONFIGURATION
@@ -495,36 +476,27 @@ jobs:
             fi
           }
 
-          # ========================================
-          # KERNELSU-NEXT KPROBE
-          # ========================================
-
+          # KernelSU-Next Legacy Kprobe
           if [[ "$ROOT_TYPE" == "ksu-next" ]]; then
-            echo "Configuring KernelSU-Next KPROBE..."
+            echo "===== CONFIGURE KERNELSU-NEXT KPROBE ====="
 
             set_config CONFIG_MODULES y
             set_config CONFIG_KPROBES y
             set_config CONFIG_KPROBE_EVENTS y
-            set_config CONFIG_KSU_KPROBE_HOOK y
             set_config CONFIG_KSU y
+            set_config CONFIG_KSU_KPROBES_HOOK y
 
-            echo "KernelSU-Next KPROBE configuration added."
+            echo "[OK] KernelSU-Next Kprobe added to defconfig"
           fi
 
-          # ========================================
-          # OVERLAYFS
-          # ========================================
-
+          # OverlayFS
           if [[ "${ADD_OVERLAYFS_CONFIG:-false}" == "true" ]]; then
             set_config CONFIG_OVERLAY_FS y
             set_config CONFIG_OVERLAY_FS_REDIRECT_DIR y
             set_config CONFIG_OVERLAY_FS_INDEX y
           fi
 
-          # ========================================
-          # APATCH
-          # ========================================
-
+          # APatch
           if [[ "${ADD_APATCH_SUPPORT:-false}" == "true" ]]; then
             set_config CONFIG_DEBUG_KERNEL y
             set_config CONFIG_KALLSYMS y
@@ -539,10 +511,7 @@ jobs:
             fi
           fi
 
-          # ========================================
-          # DISABLE LTO
-          # ========================================
-
+          # Disable LTO
           if [[ "${DISABLE_LTO:-false}" == "true" ]]; then
             set_config CONFIG_LTO n
             set_config CONFIG_LTO_CLANG n
@@ -550,37 +519,29 @@ jobs:
             set_config CONFIG_LTO_NONE y
           fi
 
-          # ========================================
-          # DISABLE CC WERROR
-          # ========================================
-
+          # Disable Werror
           if [[ "${DISABLE_CC_WERROR:-false}" == "true" ]]; then
             set_config CONFIG_CC_WERROR n
           fi
 
-          # ========================================
-          # OLD ANDROID SUPPORT
-          # ========================================
-
+          # Old Android support
           if [[ "${OLD_ANDROID_SUPPORT:-false}" == "true" ]]; then
             git apply "$GITHUB_WORKSPACE/patches/OLD_ANDROID_SUPPORT.patch"
             set_config CONFIG_MMC_CRYPTO_LEGACY y
           fi
 
-          # ========================================
-          # WIFI SPEED FIX
-          # ========================================
-
+          # Wi-Fi speed fix
           if [[ "${FIX_WIFI_SPEED:-false}" == "true" ]]; then
             rm -rf drivers/misc/mediatek/connectivity
 
-            git clone --depth=1 https://github.com/Jbub5/connectivity.git \
+            git clone --depth=1 \
+              https://github.com/Jbub5/connectivity.git \
               drivers/misc/mediatek/connectivity
           fi
 
-          echo "===== Root configuration in defconfig ====="
+          echo "===== DEFCONFIG ROOT CONFIG ====="
 
-          grep -E '^(CONFIG_(KSU|KPROBES|KPROBE_EVENTS|KSU_KPROBE_HOOKS|MODULES))=' \
+          grep -E '^(CONFIG_(MODULES|KSU|KPROBES|KPROBE_EVENTS|KSU_KPROBES_HOOK))=' \
             "$DEFCONFIG" || true
 
       # ==========================================
@@ -605,15 +566,21 @@ jobs:
 
           cd "$GITHUB_WORKSPACE/kernel_workspace/android-kernel"
 
-          if [[ "$USE_GCC" == "true" ]]; then
-            [[ "$USE_GCC_64" == "true" ]] && export PATH="$GITHUB_WORKSPACE/kernel_workspace/gcc-64/bin:$PATH"
-            [[ "$USE_GCC_32" == "true" ]] && export PATH="$GITHUB_WORKSPACE/kernel_workspace/gcc-32/bin:$PATH"
-
-          elif [[ "$USE_CLANG" == "true" ]]; then
+          # Toolchain paths
+          if [[ "$USE_CLANG" == "true" ]]; then
             export PATH="$GITHUB_WORKSPACE/kernel_workspace/clang/bin:$PATH"
+          fi
 
-          else
-            echo "ERROR: No toolchain selected"
+          if [[ "$USE_GCC_64" == "true" ]]; then
+            export PATH="$GITHUB_WORKSPACE/kernel_workspace/gcc-64/bin:$PATH"
+          fi
+
+          if [[ "$USE_GCC_32" == "true" ]]; then
+            export PATH="$GITHUB_WORKSPACE/kernel_workspace/gcc-32/bin:$PATH"
+          fi
+
+          if [[ "$USE_CLANG" != "true" && "$USE_GCC" != "true" ]]; then
+            echo "ERROR: No compiler selected"
             exit 1
           fi
 
@@ -622,8 +589,14 @@ jobs:
           export KBUILD_BUILD_USER="FangCyR"
           export KBUILD_BUILD_TIMESTAMP="$(date '+%a %b %d %H:%M:%S WIB %Y')"
 
-          make -j"$(nproc --all)" CC=clang O=out ARCH="$KERNEL_ARCH" \
-            ${EXTRA_CMDS:-} "${DEVICE}_defconfig"
+          echo "===== GENERATE DEFCONFIG ====="
+
+          make -j"$(nproc --all)" \
+            CC=clang \
+            O=out \
+            ARCH="$KERNEL_ARCH" \
+            ${EXTRA_CMDS:-} \
+            "${DEVICE}_defconfig"
 
           scripts/config --file out/.config \
             --set-str LOCALVERSION "-${KERNEL_BRANDING}"
@@ -633,57 +606,59 @@ jobs:
 
           make CC=clang O=out ARCH="$KERNEL_ARCH" olddefconfig
 
-          # ========================================
-          # VERIFY KERNELSU-NEXT KPROBE
-          # ========================================
-
+          # Verify KernelSU
           if [[ "$ROOT_TYPE" == "ksu-next" ]]; then
+
             echo "===== VERIFY KERNELSU-NEXT KPROBE ====="
 
             REQUIRED_CONFIGS=(
+              CONFIG_MODULES
               CONFIG_KSU
               CONFIG_KPROBES
               CONFIG_KPROBE_EVENTS
-              CONFIG_KSU_KPROBE_HOOK
+              CONFIG_KSU_KPROBES_HOOK
             )
 
             for config in "${REQUIRED_CONFIGS[@]}"; do
-              if ! grep -qx "${config}=y" out/.config; then
-                echo "ERROR: $config is not enabled!"
-                grep -E 'CONFIG_(KSU|KPROBE)' out/.config || true
+              if grep -qx "${config}=y" out/.config; then
+                echo "[OK] ${config}=y"
+              else
+                echo "[ERROR] ${config} is not enabled!"
+
+                grep -E 'CONFIG_(MODULES|KSU|KPROBE)' \
+                  out/.config || true
+
                 exit 1
               fi
-
-              echo "[OK] $config=y"
             done
 
-            echo "KernelSU-Next KPROBE configuration verified."
+            echo "[SUCCESS] KernelSU-Next Kprobe verified"
           fi
+
+          echo "===== FINAL KERNEL CONFIG ====="
+
+          grep -E '^(CONFIG_(MODULES|KSU|KPROBES|KPROBE_EVENTS|KSU_KPROBES_HOOK))=' \
+            out/.config || true
 
           echo "===== FINAL KERNEL BRANDING ====="
           grep '^CONFIG_LOCALVERSION=' out/.config || true
 
-          echo "===== FINAL ROOT CONFIG ====="
-          grep -E '^(CONFIG_(KSU|KPROBES|KPROBE_EVENTS|KSU_KPROBE_HOOKS|MODULES))=' \
-            out/.config || true
-
-          # ========================================
-          # COMPILE
-          # ========================================
+          # Compile
+          echo "===== START KERNEL COMPILATION ====="
 
           if [[ "${ENABLE_CCACHE:-false}" == "true" ]]; then
-            if [[ "$USE_GCC" == "true" ]]; then
-              make -j"$(nproc --all)" CC="ccache gcc" O=out ARCH="$KERNEL_ARCH" ${EXTRA_CMDS:-}
-            else
-              make -j"$(nproc --all)" CC="ccache clang" O=out ARCH="$KERNEL_ARCH" ${EXTRA_CMDS:-}
-            fi
+            make -j"$(nproc --all)" \
+              CC="ccache clang" \
+              O=out ARCH="$KERNEL_ARCH" \
+              ${EXTRA_CMDS:-}
           else
-            if [[ "$USE_GCC" == "true" ]]; then
-              make -j"$(nproc --all)" CC=gcc O=out ARCH="$KERNEL_ARCH" ${EXTRA_CMDS:-}
-            else
-              make -j"$(nproc --all)" CC=clang O=out ARCH="$KERNEL_ARCH" ${EXTRA_CMDS:-}
-            fi
+            make -j"$(nproc --all)" \
+              CC=clang \
+              O=out ARCH="$KERNEL_ARCH" \
+              ${EXTRA_CMDS:-}
           fi
+
+          echo "[SUCCESS] Kernel compilation completed"
 
       # ==========================================
       # CHECK KERNEL OUTPUT
@@ -700,8 +675,9 @@ jobs:
 
           if [[ -s "$IMAGE" ]]; then
             echo "CHECK_FILE_IS_OK=true" >> "$GITHUB_ENV"
+            echo "[OK] Kernel image found"
           else
-            echo "ERROR: Kernel image missing or empty: $IMAGE"
+            echo "ERROR: Kernel image missing: $IMAGE"
             exit 1
           fi
 
@@ -709,23 +685,10 @@ jobs:
             if [[ -s android-kernel/out/arch/${KERNEL_ARCH}/boot/dtbo.img ]]; then
               echo "CHECK_DTBO_IS_OK=true" >> "$GITHUB_ENV"
             else
-              echo "ERROR: DTBO image missing or empty"
+              echo "ERROR: DTBO image missing"
               exit 1
             fi
           fi
-
-      # ==========================================
-      # KPM PATCH
-      # ==========================================
-
-      - name: Patch KPM image
-        if: env.CHECK_FILE_IS_OK == 'true' && env.KPM_ENABLED == 'true' && env.ROOT_TYPE == 'ksu-next'
-        shell: bash
-        run: |
-          set -euo pipefail
-
-          echo "ERROR: KPM patching is disabled for this KSU-Next configuration."
-          exit 1
 
       # ==========================================
       # ANYKERNEL3
@@ -759,7 +722,8 @@ jobs:
               rm AnyKernel3.tar.zst
               ;;
             *.git)
-              git clone --depth=1 -b "$ANYKERNEL3_BRANCH" "$ANYKERNEL3_SOURCE" AnyKernel3
+              git clone --depth=1 -b "$ANYKERNEL3_BRANCH" \
+                "$ANYKERNEL3_SOURCE" AnyKernel3
               ;;
             *)
               wget -nv -O AnyKernel3.zip "$ANYKERNEL3_SOURCE"
