@@ -28,7 +28,6 @@ on:
         default: Without Root
         options:
           - Without Root
-          - KernelSU-Next
           - SukiSU-Ultra
 
 jobs:
@@ -46,9 +45,6 @@ jobs:
           set -euo pipefail
 
           case "${{ inputs.select_root }}" in
-            "KernelSU-Next")
-              echo 'matrix={"target":["ksun"]}' >> "$GITHUB_OUTPUT"
-              ;;
             "SukiSU-Ultra")
               echo 'matrix={"target":["sukisu"]}' >> "$GITHUB_OUTPUT"
               ;;
@@ -113,17 +109,15 @@ jobs:
           fi
 
           echo "Loading configuration: $CONFIG_FILE"
+          
+          set -a
+          source "$CONFIG_FILE"
+          set +a
 
           grep -v -E '^[[:space:]]*(#|$)' "$CONFIG_FILE" \
             | sed 's/[[:space:]]#.*$//' >> "$GITHUB_ENV"
 
           case "${{ inputs.select_root }}" in
-            "KernelSU-Next")
-              ENABLE_KERNELSU=true
-              ROOT_TYPE=ksun
-              UPLOADNAME="-KernelSU-Next-Legacy"
-              KPM_ENABLED=false
-              ;;
             "SukiSU-Ultra")
               ENABLE_KERNELSU=true
               ROOT_TYPE=sukisu
@@ -166,7 +160,7 @@ jobs:
           echo "Root type: $ROOT_TYPE"
           echo "Config: $CONFIG_FILE"
           echo "Repository: $KERNEL_REPO"
-          echo "KernelSU: $ENABLE_KERNELSU"
+          echo "SukiSU: $ENABLE_KERNELSU"
           echo "KPM: $KPM_ENABLED"
           echo "Branding: $KERNEL_BRANDING"
           echo "Artifact: $ANDROID_TAG$UPLOADNAME"
@@ -416,36 +410,6 @@ jobs:
           echo "HAVE_SOURCE_BOOT_IMAGE=true" >> "$GITHUB_ENV"
 
       # ==========================================
-      # KERNELSU-NEXT LEGACY
-      # ==========================================
-
-      - name: Setup KernelSU-Next Legacy Built-in
-        if: env.ROOT_TYPE == 'ksun'
-        shell: bash
-        run: |
-          set -euo pipefail
-
-          cd "$GITHUB_WORKSPACE/kernel_workspace/android-kernel"
-
-          echo "Installing KernelSU-Next Legacy..."
-
-          curl -fL --retry 3 "$KERNELSU_SETUP_SOURCE" \
-            -o /tmp/ksun-setup.sh
-
-          chmod +x /tmp/ksun-setup.sh
-          bash /tmp/ksun-setup.sh "$KERNELSU_TAG"
-
-          test -d KernelSU-Next/kernel || test -d drivers/kernelsu || {
-            echo "ERROR: KernelSU-Next source directory not found"
-            exit 1
-          }
-
-          grep -n "kernelsu" drivers/Makefile || true
-          grep -n "kernelsu/Kconfig" drivers/Kconfig || true
-
-          echo "KernelSU-Next setup completed."
-
-      # ==========================================
       # SUKISU-ULTRA BUILT-IN
       # ==========================================
 
@@ -507,32 +471,10 @@ jobs:
             fi
           }
 
-          # KernelSU-Next configuration
-          if [[ "$ROOT_TYPE" == "ksun" ]]; then
-            echo "Configuring KernelSU-Next..."
+          # ========================================
+          # SUKISU-ULTRA CONFIGURATION
+          # ========================================
 
-            set_config CONFIG_MODULES y
-            set_config CONFIG_KPROBES y
-            set_config CONFIG_HAVE_KPROBES y
-            set_config CONFIG_KPROBE_EVENTS y
-            set_config CONFIG_KSU_KPROBE_HOOKS y
-            set_config CONFIG_KSU y
-            set_config CONFIG_KSU_EXTRAS y
-            set_config CONFIG_KSU_TAMPER_SYSCALL_TABLE y
-            set_config CONFIG_KSU_THRONE_TRACKER_ALWAYS_THREADED y
-            set_config CONFIG_KSU_FEATURE_SULOG y
-            set_config CONFIG_KSU_FEATURE_ADBROOT y
-
-            if [[ "${KSU_HOOKS_PATCH:-false}" == "true" ]]; then
-              git apply "$GITHUB_WORKSPACE/patches/KSU_HOOKS_PATCH.patch"
-            fi
-
-            if [[ "${KSU_REVERT:-false}" == "true" ]]; then
-              git apply "$GITHUB_WORKSPACE/patches/KSU_REVERT.patch"
-            fi
-          fi
-
-          # SukiSU-Ultra configuration
           if [[ "$ROOT_TYPE" == "sukisu" ]]; then
             echo "Configuring SukiSU-Ultra..."
 
@@ -548,14 +490,20 @@ jobs:
             fi
           fi
 
-          # OverlayFS
+          # ========================================
+          # OVERLAYFS
+          # ========================================
+
           if [[ "${ADD_OVERLAYFS_CONFIG:-false}" == "true" ]]; then
             set_config CONFIG_OVERLAY_FS y
             set_config CONFIG_OVERLAY_FS_REDIRECT_DIR y
             set_config CONFIG_OVERLAY_FS_INDEX y
           fi
 
-          # APatch
+          # ========================================
+          # APATCH
+          # ========================================
+
           if [[ "${ADD_APATCH_SUPPORT:-false}" == "true" ]]; then
             set_config CONFIG_DEBUG_KERNEL y
             set_config CONFIG_KALLSYMS y
@@ -570,7 +518,10 @@ jobs:
             fi
           fi
 
-          # Disable LTO
+          # ========================================
+          # DISABLE LTO
+          # ========================================
+
           if [[ "${DISABLE_LTO:-false}" == "true" ]]; then
             set_config CONFIG_LTO n
             set_config CONFIG_LTO_CLANG n
@@ -578,18 +529,27 @@ jobs:
             set_config CONFIG_LTO_NONE y
           fi
 
-          # Disable CC Werror
+          # ========================================
+          # DISABLE CC WERROR
+          # ========================================
+
           if [[ "${DISABLE_CC_WERROR:-false}" == "true" ]]; then
             set_config CONFIG_CC_WERROR n
           fi
 
-          # Old Android support
+          # ========================================
+          # OLD ANDROID SUPPORT
+          # ========================================
+
           if [[ "${OLD_ANDROID_SUPPORT:-false}" == "true" ]]; then
             git apply "$GITHUB_WORKSPACE/patches/OLD_ANDROID_SUPPORT.patch"
             set_config CONFIG_MMC_CRYPTO_LEGACY y
           fi
 
-          # WiFi speed fix
+          # ========================================
+          # WIFI SPEED FIX
+          # ========================================
+
           if [[ "${FIX_WIFI_SPEED:-false}" == "true" ]]; then
             rm -rf drivers/misc/mediatek/connectivity
 
@@ -598,7 +558,8 @@ jobs:
           fi
 
           echo "===== Root configuration ====="
-          grep -E '^(CONFIG_(KSU|KPM|KPROBES|HAVE_KPROBES|KPROBE_EVENTS|KALLSYMS|KALLSYMS_ALL|MODULES))=' \
+
+          grep -E '^(CONFIG_(KSU|KPM|KALLSYMS|KALLSYMS_ALL|MODULES))=' \
             "$DEFCONFIG" || true
 
       # ==========================================
@@ -640,10 +601,6 @@ jobs:
           export KBUILD_BUILD_USER="FangCyR"
           export KBUILD_BUILD_TIMESTAMP="$(date '+%a %b %d %H:%M:%S WIB %Y')"
 
-          if [[ -n "${KSU_EXPECTED_SIZE:-}" && -n "${KSU_EXPECTED_HASH:-}" ]]; then
-            export KSU_EXPECTED_SIZE KSU_EXPECTED_HASH
-          fi
-
           make -j"$(nproc --all)" CC=clang O=out ARCH="$KERNEL_ARCH" \
             ${EXTRA_CMDS:-} "${DEVICE}_defconfig"
 
@@ -659,7 +616,7 @@ jobs:
           grep '^CONFIG_LOCALVERSION=' out/.config || true
 
           echo "===== Final root config ====="
-          grep -E '^(CONFIG_(KSU|KPM|KPROBES|KALLSYMS|KALLSYMS_ALL))=' \
+          grep -E '^(CONFIG_(KSU|KPM|KALLSYMS|KALLSYMS_ALL|MODULES))=' \
             out/.config || true
 
           if [[ "${ENABLE_CCACHE:-false}" == "true" ]]; then
