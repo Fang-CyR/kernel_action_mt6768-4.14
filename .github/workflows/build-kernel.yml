@@ -439,15 +439,26 @@ jobs:
 
           bash /tmp/ksu-next-setup.sh "$KSU_NEXT_BRANCH"
 
-          test -d KernelSU || {
-            echo "ERROR: KernelSU directory missing"
-            exit 1
-          }
+          echo "===== VERIFY KERNELSU-NEXT INSTALLATION ====="
 
-          test -e drivers/kernelsu || {
-            echo "ERROR: KernelSU driver link missing"
-            exit 1
-          }
+if [ -d KernelSU-Next ]; then
+    echo "[OK] KernelSU-Next repository found"
+else
+    echo "[ERROR] KernelSU-Next repository missing"
+    exit 1
+fi
+
+if [ -e drivers/kernelsu ] || [ -L drivers/kernelsu ]; then
+    echo "[OK] KernelSU integration path found"
+else
+    echo "[ERROR] KernelSU integration path missing"
+    echo "Checking generated directories..."
+
+    find . -maxdepth 3 \( -iname '*kernelsu*' -o -iname '*ksu*' \) -print
+    exit 1
+fi
+
+echo "[OK] KernelSU-Next installation verified"
 
           grep -n "kernelsu" drivers/Makefile || true
           grep -n "kernelsu/Kconfig" drivers/Kconfig || true
