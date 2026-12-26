@@ -109,7 +109,7 @@ jobs:
           fi
 
           echo "Loading configuration: $CONFIG_FILE"
-          
+
           set -a
           source "$CONFIG_FILE"
           set +a
@@ -161,7 +161,7 @@ jobs:
           echo "Config: $CONFIG_FILE"
           echo "Repository: $KERNEL_REPO"
           echo "SukiSU: $ENABLE_KERNELSU"
-          echo "KPM: $KPM_ENABLED"
+          echo "KPM config: $KPM_ENABLED"
           echo "Branding: $KERNEL_BRANDING"
           echo "Artifact: $ANDROID_TAG$UPLOADNAME"
           echo "================================"
@@ -487,6 +487,8 @@ jobs:
               set_config CONFIG_KPM y
               set_config CONFIG_KALLSYMS y
               set_config CONFIG_KALLSYMS_ALL y
+            else
+              echo "KPM configuration disabled."
             fi
           fi
 
@@ -619,6 +621,23 @@ jobs:
           grep -E '^(CONFIG_(KSU|KPM|KALLSYMS|KALLSYMS_ALL|MODULES))=' \
             out/.config || true
 
+          if [[ "$KPM_ENABLED" == "true" ]]; then
+            grep -q '^CONFIG_KPM=y$' out/.config || {
+              echo "ERROR: CONFIG_KPM is not enabled after olddefconfig"
+              exit 1
+            }
+
+            grep -q '^CONFIG_KALLSYMS=y$' out/.config || {
+              echo "ERROR: CONFIG_KALLSYMS is not enabled"
+              exit 1
+            }
+
+            grep -q '^CONFIG_KALLSYMS_ALL=y$' out/.config || {
+              echo "ERROR: CONFIG_KALLSYMS_ALL is not enabled"
+              exit 1
+            }
+          fi
+
           if [[ "${ENABLE_CCACHE:-false}" == "true" ]]; then
             if [[ "$USE_GCC" == "true" ]]; then
               make -j"$(nproc --all)" CC="ccache gcc" O=out ARCH="$KERNEL_ARCH" ${EXTRA_CMDS:-}
@@ -662,43 +681,9 @@ jobs:
             fi
           fi
 
-      # ==========================================
-      # KPM PATCH
-      # ==========================================
-
-      - name: Patch KPM image
-        if: env.CHECK_FILE_IS_OK == 'true' && env.KPM_ENABLED == 'true' && env.ROOT_TYPE == 'sukisu'
-        shell: bash
-        run: |
-          set -euo pipefail
-
-          OUT_BOOT="$GITHUB_WORKSPACE/kernel_workspace/android-kernel/out/arch/${KERNEL_ARCH}/boot"
-
-          mkdir -p "$GITHUB_WORKSPACE/kernel_workspace/kpm-patch"
-          cd "$GITHUB_WORKSPACE/kernel_workspace/kpm-patch"
-
-          wget -nv -O patch_linux "$KPM_URL"
-
-          test -s patch_linux
-          chmod +x patch_linux
-
-          cp "$OUT_BOOT/Image" .
-          cp "$OUT_BOOT/dts/mediatek/mt6768.dtb" .
-
-          ./patch_linux
-
-          test -s oImage || {
-            echo "ERROR: KPM patch did not produce oImage"
-            exit 1
-          }
-
-          mv -f oImage Image
-          gzip -kf Image
-          cat Image.gz ./*.dtb > Image.gz-dtb
-
-          mv -f Image.gz-dtb "$OUT_BOOT/$KERNEL_IMAGE_NAME"
-
-          echo "KPM patch completed."
+          echo "===== Built kernel configuration ====="
+          grep -E '^(CONFIG_(KSU|KPM|KALLSYMS|KALLSYMS_ALL|MODULES))=' \
+            android-kernel/out/.config || true
 
       # ==========================================
       # ANYKERNEL3
@@ -819,7 +804,7 @@ jobs:
         if: env.CHECK_FILE_IS_OK == 'true'
         uses: actions/upload-artifact@v6
         with:
-          name: ${{ env.KERNEL_IMAGE_NAME }}${{ env.LOCALVERSION }}${{ env.UPLOADNAME }}-${{ env.DEVICE }}-${{ env.BUILD_TIME }}
+          name: ${{ env.KERNEL_IMAGE_NAME }}-${{ env.KERNEL_LOCALVERSION }}${{ env.UPLOADNAME }}-${{ env.DEVICE }}-${{ env.BUILD_TIME }}
           path: kernel_workspace/android-kernel/out/arch/${{ env.KERNEL_ARCH }}/boot/${{ env.KERNEL_IMAGE_NAME }}
 
       # ==========================================
@@ -841,5 +826,5 @@ jobs:
         if: env.MAKE_BOOT_IMAGE_IS_OK == 'true'
         uses: actions/upload-artifact@v6
         with:
-          name: boot${{ env.LOCALVERSION }}${{ env.UPLOADNAME }}-${{ env.DEVICE }}-${{ env.BUILD_TIME }}
+          name: boot-${{ env.KERNEL_LOCALVERSION }}${{ env.UPLOADNAME }}-${{ env.DEVICE }}-${{ env.BUILD_TIME }}
           path: kernel_workspace/boot.img
