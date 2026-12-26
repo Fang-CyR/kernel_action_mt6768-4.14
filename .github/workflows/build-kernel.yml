@@ -1,4 +1,3 @@
-
 name: Build Kernel
 
 on:
@@ -44,18 +43,11 @@ jobs:
         run: |
           set -euo pipefail
 
-          case "${{ inputs.select_root }}" in
-            "SukiSU-Nova")
-              echo 'matrix={"target":["sukisu"]}' >> "$GITHUB_OUTPUT"
-              ;;
-            "Without Root")
-              echo 'matrix={"target":["nonroot"]}' >> "$GITHUB_OUTPUT"
-              ;;
-            *)
-              echo "ERROR: Invalid root selection"
-              exit 1
-              ;;
-          esac
+          if [[ "${{ inputs.select_root }}" == "SukiSU-Nova" ]]; then
+            echo 'matrix={"target":["sukisu"]}' >> "$GITHUB_OUTPUT"
+          else
+            echo 'matrix={"target":["nonroot"]}' >> "$GITHUB_OUTPUT"
+          fi
 
   build:
     name: Build ${{ inputs.select_vendor }}-${{ inputs.select_device }}-${{ matrix.target }}
@@ -86,13 +78,13 @@ jobs:
 
           case "${{ inputs.select_vendor }}" in
             R)
-              CONFIG_FILE="config-R-vendor.env"
+              CONFIG_FILE="config-R-ksun.env"
               KERNEL_REPO="https://github.com/Fang-CyR/android_kernel_xiaomi_mt6768-r.git"
               ANDROID_TAG="[4.14-R]"
               KERNEL_BRANDING="Python-R_Vendor"
               ;;
             S)
-              CONFIG_FILE="config-S-vendor.env"
+              CONFIG_FILE="config-S-ksun.env"
               KERNEL_REPO="https://github.com/Fang-CyR/android_kernel_xiaomi_mt6768-s.git"
               ANDROID_TAG="[4.14-S]"
               KERNEL_BRANDING="Python-S_Vendor"
@@ -110,40 +102,15 @@ jobs:
 
           echo "Loading configuration: $CONFIG_FILE"
 
-          set -a
-          source "$CONFIG_FILE"
-          set +a
-
           grep -v -E '^[[:space:]]*(#|$)' "$CONFIG_FILE" \
             | sed 's/[[:space:]]#.*$//' >> "$GITHUB_ENV"
 
-          case "${{ inputs.select_root }}" in
-            "SukiSU-Nova")
-              ENABLE_KERNELSU=true
-              ROOT_TYPE=sukisu
-              UPLOADNAME="-SukiSU-Nova"
-              KPM_ENABLED=false
-              SUSFS_ENABLED=false
-
-              if [[ "${SUSFS_SUPPORT:-false}" == "true" ]]; then
-                SUSFS_ENABLED=true
-              fi
-              ;;
-            "Without Root")
-              ENABLE_KERNELSU=false
-              ROOT_TYPE=nonroot
-              UPLOADNAME="-Without-Root"
-              KPM_ENABLED=false
-              SUSFS_ENABLED=false
-              ;;
-            *)
-              echo "ERROR: Invalid root selection"
-              exit 1
-              ;;
-          esac
-
-          if [[ "$ROOT_TYPE" == "sukisu" && "${KPM_SUPPORT:-false}" == "true" ]]; then
-            KPM_ENABLED=true
+          if [[ "${{ inputs.select_root }}" == "SukiSU-Nova" ]]; then
+            ENABLE_KERNELSU=true
+            UPLOADNAME="-SukiSU-Nova"
+          else
+            ENABLE_KERNELSU=false
+            UPLOADNAME="-Without-Root"
           fi
 
           {
@@ -153,23 +120,26 @@ jobs:
             echo "KERNEL_BRANDING=$KERNEL_BRANDING"
             echo "OLD_ANDROID_SUPPORT=false"
             echo "ENABLE_KERNELSU=$ENABLE_KERNELSU"
-            echo "ROOT_TYPE=$ROOT_TYPE"
             echo "UPLOADNAME=$UPLOADNAME"
-            echo "KPM_ENABLED=$KPM_ENABLED"
-            echo "SUSFS_ENABLED=$SUSFS_ENABLED"
             echo "ROOT_MODE=${{ inputs.select_root }}"
+
+            # SukiSU-Nova
+            echo "SUKISU_SETUP_SOURCE=https://raw.githubusercontent.com/SukiSU-Nova/SukiSU-Nova/main/kernel/setup.sh"
+            echo "SUKISU_BRANCH=builtin"
+
+            # SUSFS core for Linux 4.14
+            echo "SUSFS_SOURCE=https://gitlab.com/simonpunk/susfs4ksu.git"
+            echo "SUSFS_BRANCH=kernel-4.14"
           } >> "$GITHUB_ENV"
 
           echo "================================"
           echo "Vendor: ${{ inputs.select_vendor }}"
           echo "Device: ${{ inputs.select_device }}"
           echo "Root: ${{ inputs.select_root }}"
-          echo "Root type: $ROOT_TYPE"
           echo "Config: $CONFIG_FILE"
           echo "Repository: $KERNEL_REPO"
-          echo "SukiSU: $ENABLE_KERNELSU"
-          echo "SUSFS: $SUSFS_ENABLED"
-          echo "KPM: $KPM_ENABLED"
+          echo "SukiSU-Nova: $ENABLE_KERNELSU"
+          echo "SukiSU branch: builtin"
           echo "Branding: $KERNEL_BRANDING"
           echo "Artifact: $ANDROID_TAG$UPLOADNAME"
           echo "================================"
@@ -308,11 +278,11 @@ jobs:
           clang/bin/clang --version
 
       # ==========================================
-      # DOWNLOAD GCC
+      # DOWNLOAD GCC CROSS COMPILERS
       # ==========================================
 
       - name: Download GCC
-        if: env.USE_GCC == 'true' && env.USE_CLANG != 'true'
+        if: env.USE_GCC_64 == 'true' || env.USE_GCC_32 == 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -362,13 +332,15 @@ jobs:
             fi
           }
 
-          if [[ "$USE_GCC_64" == "true" ]]; then
-            download_toolchain "$GCC_64_SOURCE" "$GCC_64_BRANCH" gcc-64
+          if [[ "${USE_GCC_64:-false}" == "true" ]]; then
+            download_toolchain "$GCC_64_SOURCE" "${GCC_64_BRANCH:-}" gcc-64
           fi
 
-          if [[ "$USE_GCC_32" == "true" ]]; then
-            download_toolchain "$GCC_32_SOURCE" "$GCC_32_BRANCH" gcc-32
+          if [[ "${USE_GCC_32:-false}" == "true" ]]; then
+            download_toolchain "$GCC_32_SOURCE" "${GCC_32_BRANCH:-}" gcc-32
           fi
+
+          echo "GCC cross-compilers downloaded."
 
       # ==========================================
       # MKBOOTIMG TOOLS
@@ -421,11 +393,11 @@ jobs:
           echo "HAVE_SOURCE_BOOT_IMAGE=true" >> "$GITHUB_ENV"
 
       # ==========================================
-      # SUKISU-NOVA BUILT-IN
+      # SETUP SUKISU-NOVA BUILT-IN
       # ==========================================
 
       - name: Setup SukiSU-Nova Built-in
-        if: env.ROOT_TYPE == 'sukisu'
+        if: env.ENABLE_KERNELSU == 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -441,33 +413,77 @@ jobs:
           chmod +x /tmp/sukisu-setup.sh
           bash /tmp/sukisu-setup.sh "$SUKISU_BRANCH"
 
-          test -d drivers/kernelsu || {
-            echo "ERROR: SukiSU driver not found"
+          echo "Checking SukiSU-Nova integration..."
+
+          if [[ ! -d drivers/kernelsu ]]; then
+            echo "ERROR: drivers/kernelsu was not created."
             exit 1
-          }
+          fi
 
           grep -n "kernelsu" drivers/Makefile || true
           grep -n "kernelsu/Kconfig" drivers/Kconfig || true
 
-          echo "===== SukiSU SUSFS source check ====="
+          echo "SukiSU-Nova setup completed."
 
-          if [[ "$SUSFS_ENABLED" == "true" ]]; then
+      # ==========================================
+      # INTEGRATE SUSFS CORE FOR LINUX 4.14
+      # ==========================================
 
-            if ! grep -RqE '^[[:space:]]*config KSU_SUSFS([[:space:]]|$)' \
-              drivers/kernelsu; then
-              echo "ERROR: CONFIG_KSU_SUSFS not found in SukiSU source"
-              exit 1
-            fi
+      - name: Integrate SUSFS core
+        if: env.ENABLE_KERNELSU == 'true' && env.SUSFS_SUPPORT == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
 
-            echo "SUCCESS: CONFIG_KSU_SUSFS found"
+          cd "$GITHUB_WORKSPACE/kernel_workspace/android-kernel"
 
-            echo "Available SUSFS Kconfig options:"
-            grep -RhE '^[[:space:]]*config KSU_SUSFS' \
-              drivers/kernelsu --include='Kconfig' || true
+          SUSFS_DIR="$GITHUB_WORKSPACE/kernel_workspace/SUSFS"
 
+          echo "Cloning SUSFS source..."
+          git clone --depth=1 -b "$SUSFS_BRANCH" \
+            "$SUSFS_SOURCE" "$SUSFS_DIR"
+
+          PATCH_FILE="$SUSFS_DIR/kernel_patches/50_add_susfs_in_kernel-4.14.patch"
+
+          if [[ ! -f "$PATCH_FILE" ]]; then
+            echo "ERROR: SUSFS 4.14 integration patch not found:"
+            echo "$PATCH_FILE"
+            find "$SUSFS_DIR/kernel_patches" -maxdepth 2 -type f | head -100
+            exit 1
           fi
 
-          echo "SukiSU-Nova setup completed."
+          if [[ ! -d "$SUSFS_DIR/kernel_patches/fs" ]]; then
+            echo "ERROR: SUSFS fs directory not found."
+            exit 1
+          fi
+
+          if [[ ! -d "$SUSFS_DIR/kernel_patches/include/linux" ]]; then
+            echo "ERROR: SUSFS include/linux directory not found."
+            exit 1
+          fi
+
+          echo "Copying SUSFS filesystem sources..."
+          cp -a "$SUSFS_DIR/kernel_patches/fs/." fs/
+          cp -a "$SUSFS_DIR/kernel_patches/include/linux/." include/linux/
+
+          echo "Checking SUSFS patch..."
+          patch --dry-run --forward -p1 < "$PATCH_FILE"
+
+          echo "Applying SUSFS patch..."
+          patch --forward -p1 < "$PATCH_FILE"
+
+          echo "Verifying SUSFS core files..."
+
+          test -s fs/susfs.c
+          test -s include/linux/susfs.h
+
+          if [[ ! -s include/linux/susfs_def.h ]]; then
+            echo "WARNING: include/linux/susfs_def.h was not found."
+          fi
+
+          grep -n "susfs" fs/Makefile || true
+
+          echo "SUSFS core integration completed."
 
       # ==========================================
       # KERNEL CONFIGURATION
@@ -501,63 +517,38 @@ jobs:
             fi
           }
 
-          # ========================================
-          # SUKISU-NOVA CONFIGURATION
-          # ========================================
-
-          if [[ "$ROOT_TYPE" == "sukisu" ]]; then
-            echo "Configuring SukiSU-Nova..."
+          if [[ "${ENABLE_KERNELSU:-false}" == "true" ]]; then
+            echo "Enabling SukiSU-Nova..."
 
             set_config CONFIG_MODULES y
             set_config CONFIG_KSU y
 
-            # ======================================
-            # BUILT-IN SUSFS
-            # ======================================
-
-            if [[ "$SUSFS_ENABLED" == "true" ]]; then
-              echo "Enabling built-in SUSFS..."
-
-              SUSFS_KCONFIG="$(grep -RlE \
-                '^[[:space:]]*config KSU_SUSFS([[:space:]]|$)' \
-                drivers/kernelsu --include='Kconfig' | head -n 1 || true)"
-
-              if [[ -z "$SUSFS_KCONFIG" ]]; then
-                echo "ERROR: SUSFS Kconfig not found"
-                exit 1
-              fi
-
+            if [[ "${SUSFS_SUPPORT:-false}" == "true" ]]; then
               set_config CONFIG_KSU_SUSFS y
-
-              echo "SUSFS Kconfig: $SUSFS_KCONFIG"
             fi
 
-            # ======================================
-            # KPM CONFIGURATION
-            # ======================================
-
-            if [[ "$KPM_ENABLED" == "true" ]]; then
-              echo "Enabling KPM configuration..."
-
+            if [[ "${KPM_SUPPORT:-false}" == "true" ]]; then
               set_config CONFIG_KPM y
-              set_config CONFIG_KALLSYMS y
-              set_config CONFIG_KALLSYMS_ALL y
             fi
           fi
 
-          # ========================================
-          # OVERLAYFS
-          # ========================================
+          if [[ "${ENABLE_KERNELSU:-false}" != "true" ]]; then
+            echo "Building without root."
+          fi
+
+          if [[ "${KSU_HOOKS_PATCH:-false}" == "true" ]]; then
+            git apply "$GITHUB_WORKSPACE/patches/KSU_HOOKS_PATCH.patch"
+          fi
+
+          if [[ "${KSU_REVERT:-false}" == "true" ]]; then
+            git apply "$GITHUB_WORKSPACE/patches/KSU_REVERT.patch"
+          fi
 
           if [[ "${ADD_OVERLAYFS_CONFIG:-false}" == "true" ]]; then
             set_config CONFIG_OVERLAY_FS y
             set_config CONFIG_OVERLAY_FS_REDIRECT_DIR y
             set_config CONFIG_OVERLAY_FS_INDEX y
           fi
-
-          # ========================================
-          # APATCH
-          # ========================================
 
           if [[ "${ADD_APATCH_SUPPORT:-false}" == "true" ]]; then
             set_config CONFIG_DEBUG_KERNEL y
@@ -573,10 +564,6 @@ jobs:
             fi
           fi
 
-          # ========================================
-          # DISABLE LTO
-          # ========================================
-
           if [[ "${DISABLE_LTO:-false}" == "true" ]]; then
             set_config CONFIG_LTO n
             set_config CONFIG_LTO_CLANG n
@@ -584,26 +571,14 @@ jobs:
             set_config CONFIG_LTO_NONE y
           fi
 
-          # ========================================
-          # DISABLE CC WERROR
-          # ========================================
-
           if [[ "${DISABLE_CC_WERROR:-false}" == "true" ]]; then
             set_config CONFIG_CC_WERROR n
           fi
-
-          # ========================================
-          # OLD ANDROID SUPPORT
-          # ========================================
 
           if [[ "${OLD_ANDROID_SUPPORT:-false}" == "true" ]]; then
             git apply "$GITHUB_WORKSPACE/patches/OLD_ANDROID_SUPPORT.patch"
             set_config CONFIG_MMC_CRYPTO_LEGACY y
           fi
-
-          # ========================================
-          # WIFI SPEED FIX
-          # ========================================
 
           if [[ "${FIX_WIFI_SPEED:-false}" == "true" ]]; then
             rm -rf drivers/misc/mediatek/connectivity
@@ -612,9 +587,9 @@ jobs:
               drivers/misc/mediatek/connectivity
           fi
 
-          echo "===== Root configuration in defconfig ====="
+          echo "===== Defconfig options ====="
 
-          grep -E '^(CONFIG_(KSU|KPM|KSU_SUSFS|KALLSYMS|KALLSYMS_ALL|MODULES))=' \
+          grep -E '^(CONFIG_(KSU|KSU_SUSFS|KPM|MODULES|KALLSYMS|KALLSYMS_ALL))=' \
             "$DEFCONFIG" || true
 
       # ==========================================
@@ -639,124 +614,110 @@ jobs:
 
           cd "$GITHUB_WORKSPACE/kernel_workspace/android-kernel"
 
-          if [[ "$USE_GCC" == "true" ]]; then
-            [[ "$USE_GCC_64" == "true" ]] && export PATH="$GITHUB_WORKSPACE/kernel_workspace/gcc-64/bin:$PATH"
-            [[ "$USE_GCC_32" == "true" ]] && export PATH="$GITHUB_WORKSPACE/kernel_workspace/gcc-32/bin:$PATH"
-            BUILD_CC=gcc
-          elif [[ "$USE_CLANG" == "true" ]]; then
+          if [[ "${USE_GCC:-false}" == "true" ]]; then
+            [[ "${USE_GCC_64:-false}" == "true" ]] && export PATH="$GITHUB_WORKSPACE/kernel_workspace/gcc-64/bin:$PATH"
+            [[ "${USE_GCC_32:-false}" == "true" ]] && export PATH="$GITHUB_WORKSPACE/kernel_workspace/gcc-32/bin:$PATH"
+          elif [[ "${USE_CLANG:-false}" == "true" ]]; then
             export PATH="$GITHUB_WORKSPACE/kernel_workspace/clang/bin:$PATH"
-            BUILD_CC=clang
+            [[ -d "$GITHUB_WORKSPACE/kernel_workspace/gcc-64/bin" ]] && export PATH="$GITHUB_WORKSPACE/kernel_workspace/gcc-64/bin:$PATH"
+            [[ -d "$GITHUB_WORKSPACE/kernel_workspace/gcc-32/bin" ]] && export PATH="$GITHUB_WORKSPACE/kernel_workspace/gcc-32/bin:$PATH"
           else
             echo "ERROR: No toolchain selected"
             exit 1
           fi
 
           export TZ=Asia/Jakarta
-          export KBUILD_BUILD_HOST="android-build"
-          export KBUILD_BUILD_USER="FangCyR"
+          export KBUILD_BUILD_HOST="Github-Action"
+          export KBUILD_BUILD_USER="$GITHUB_ACTOR"
           export KBUILD_BUILD_TIMESTAMP="$(date '+%a %b %d %H:%M:%S WIB %Y')"
 
-          echo "Compiler: $BUILD_CC"
-          "$BUILD_CC" --version
+          if [[ -n "${KSU_EXPECTED_SIZE:-}" && -n "${KSU_EXPECTED_HASH:-}" ]]; then
+            export KSU_EXPECTED_SIZE KSU_EXPECTED_HASH
+          fi
 
-          # ========================================
-          # DEFCONFIG
-          # ========================================
+          echo "===== Toolchain ====="
+          clang --version || true
+          aarch64-linux-gnu-gcc --version || true
+          arm-linux-gnueabi-gcc --version || true
 
-          make -j"$(nproc --all)" \
-            CC="$BUILD_CC" \
-            O=out \
-            ARCH="$KERNEL_ARCH" \
-            ${EXTRA_CMDS:-} \
-            "${DEVICE}_defconfig"
+          echo "===== Generate defconfig ====="
 
-          # ========================================
-          # KERNEL BRANDING
-          # ========================================
+          make -j"$(nproc --all)" CC=clang O=out ARCH="$KERNEL_ARCH" \
+            ${EXTRA_CMDS:-} "${DEVICE}_defconfig"
 
+          # Kernel branding
           scripts/config --file out/.config \
             --set-str LOCALVERSION "-${KERNEL_BRANDING}"
 
           scripts/config --file out/.config \
             --disable LOCALVERSION_AUTO
 
-          # ========================================
-          # OLDDEFCONFIG
-          # ========================================
+          # Ensure requested root options survive defconfig generation
+          if [[ "${ENABLE_KERNELSU:-false}" == "true" ]]; then
+            scripts/config --file out/.config --enable KSU
 
-          make CC="$BUILD_CC" \
-            O=out \
-            ARCH="$KERNEL_ARCH" \
-            ${EXTRA_CMDS:-} \
-            olddefconfig
+            if [[ "${SUSFS_SUPPORT:-false}" == "true" ]]; then
+              scripts/config --file out/.config --enable KSU_SUSFS
+            fi
 
-          # ========================================
-          # FINAL CONFIGURATION CHECK
-          # ========================================
+            if [[ "${KPM_SUPPORT:-false}" == "true" ]]; then
+              scripts/config --file out/.config --enable KPM
+            fi
+          fi
 
-          echo "===== Final kernel branding ====="
-          grep '^CONFIG_LOCALVERSION=' out/.config || true
+          echo "===== Normalize configuration ====="
 
-          echo "===== Final root config ====="
-          grep -E '^(CONFIG_(KSU|KPM|KALLSYMS|KALLSYMS_ALL|MODULES))=' \
+          make CC=clang O=out ARCH="$KERNEL_ARCH" \
+            ${EXTRA_CMDS:-} olddefconfig
+
+          echo "===== Final configuration ====="
+
+          grep -E '^(CONFIG_(LOCALVERSION|KSU|KSU_SUSFS|KPM|MODULES))=' \
             out/.config || true
 
-          # ========================================
-          # SUSFS VERIFICATION
-          # ========================================
-
-          if [[ "$SUSFS_ENABLED" == "true" ]]; then
-            echo "===== SUSFS CONFIGURATION ====="
-
-            if grep -q '^CONFIG_KSU_SUSFS=y$' out/.config; then
-              echo "SUCCESS: CONFIG_KSU_SUSFS enabled"
-            else
-              echo "ERROR: CONFIG_KSU_SUSFS was not enabled after olddefconfig"
+          if [[ "${ENABLE_KERNELSU:-false}" == "true" ]]; then
+            grep -q '^CONFIG_KSU=y$' out/.config || {
+              echo "ERROR: CONFIG_KSU is not enabled."
               exit 1
-            fi
+            }
 
-            grep -E '^(CONFIG_KSU_SUSFS|CONFIG_KSU_SUSFS_)' \
-              out/.config || true
-          fi
+            if [[ "${SUSFS_SUPPORT:-false}" == "true" ]]; then
+              grep -q '^CONFIG_KSU_SUSFS=y$' out/.config || {
+                echo "ERROR: CONFIG_KSU_SUSFS is not enabled."
+                exit 1
+              }
 
-          # ========================================
-          # KPM VERIFICATION
-          # ========================================
-
-          if [[ "$KPM_ENABLED" == "true" ]]; then
-            if ! grep -q '^CONFIG_KPM=y$' out/.config; then
-              echo "ERROR: CONFIG_KPM was not enabled"
-              exit 1
+              test -s fs/susfs.c
+              test -s include/linux/susfs.h
             fi
           fi
 
-          # ========================================
-          # COMPILE
-          # ========================================
+          if [[ "${KPM_SUPPORT:-false}" == "true" ]]; then
+            grep -q '^CONFIG_KPM=y$' out/.config || {
+              echo "ERROR: CONFIG_KPM is not enabled after olddefconfig."
+              exit 1
+            }
+          fi
+
+          echo "===== Compile kernel ====="
 
           if [[ "${ENABLE_CCACHE:-false}" == "true" ]]; then
-            if [[ "$USE_GCC" == "true" ]]; then
-              make -j"$(nproc --all)" \
-                CC="ccache gcc" \
-                O=out \
-                ARCH="$KERNEL_ARCH" \
+            if [[ "${USE_GCC:-false}" == "true" ]]; then
+              make -j"$(nproc --all)" CC="ccache gcc" O=out ARCH="$KERNEL_ARCH" \
                 ${EXTRA_CMDS:-}
             else
-              make -j"$(nproc --all)" \
-                CC="ccache clang" \
-                O=out \
-                ARCH="$KERNEL_ARCH" \
+              make -j"$(nproc --all)" CC="ccache clang" O=out ARCH="$KERNEL_ARCH" \
                 ${EXTRA_CMDS:-}
             fi
           else
-            make -j"$(nproc --all)" \
-              CC="$BUILD_CC" \
-              O=out \
-              ARCH="$KERNEL_ARCH" \
-              ${EXTRA_CMDS:-}
+            if [[ "${USE_GCC:-false}" == "true" ]]; then
+              make -j"$(nproc --all)" CC=gcc O=out ARCH="$KERNEL_ARCH" \
+                ${EXTRA_CMDS:-}
+            else
+              make -j"$(nproc --all)" CC=clang O=out ARCH="$KERNEL_ARCH" \
+                ${EXTRA_CMDS:-}
+            fi
           fi
-
-          echo "Kernel compilation completed."
 
       # ==========================================
       # CHECK KERNEL OUTPUT
@@ -773,8 +734,10 @@ jobs:
 
           if [[ -s "$IMAGE" ]]; then
             echo "CHECK_FILE_IS_OK=true" >> "$GITHUB_ENV"
+            echo "Kernel image found: $IMAGE"
           else
             echo "ERROR: Kernel image missing or empty: $IMAGE"
+            find android-kernel/out/arch/${KERNEL_ARCH}/boot -maxdepth 3 -type f
             exit 1
           fi
 
@@ -785,6 +748,8 @@ jobs:
               echo "ERROR: DTBO image missing or empty"
               exit 1
             fi
+          else
+            echo "CHECK_DTBO_IS_OK=false" >> "$GITHUB_ENV"
           fi
 
       # ==========================================
@@ -792,34 +757,54 @@ jobs:
       # ==========================================
 
       - name: Patch KPM image
-        if: env.CHECK_FILE_IS_OK == 'true' && env.KPM_ENABLED == 'true' && env.ROOT_TYPE == 'sukisu'
+        if: env.CHECK_FILE_IS_OK == 'true' && env.ENABLE_KERNELSU == 'true' && env.KPM_SUPPORT == 'true'
         shell: bash
         run: |
           set -euo pipefail
 
-          OUT_BOOT="$GITHUB_WORKSPACE/kernel_workspace/android-kernel/out/arch/${KERNEL_ARCH}/boot"
+          KERNEL_DIR="$GITHUB_WORKSPACE/kernel_workspace/android-kernel"
+          OUT_BOOT="$KERNEL_DIR/out/arch/${KERNEL_ARCH}/boot"
+          PATCH_DIR="$GITHUB_WORKSPACE/kernel_workspace/kpm-patch"
 
-          mkdir -p "$GITHUB_WORKSPACE/kernel_workspace/kpm-patch"
-          cd "$GITHUB_WORKSPACE/kernel_workspace/kpm-patch"
+          mkdir -p "$PATCH_DIR"
+          cd "$PATCH_DIR"
 
           wget -nv -O patch_linux "$KPM_URL"
-
-          test -s patch_linux
           chmod +x patch_linux
 
-          cp "$OUT_BOOT/Image" .
-          cp "$OUT_BOOT/dts/mediatek/mt6768.dtb" .
+          if [[ ! -s "$OUT_BOOT/Image" ]]; then
+            echo "ERROR: Raw Image not found: $OUT_BOOT/Image"
+            exit 1
+          fi
 
+          cp "$OUT_BOOT/Image" .
+
+          DTB_FILE="${KPM_DTB_PATH:-$OUT_BOOT/dts/mediatek/mt6768.dtb}"
+
+          if [[ ! -s "$DTB_FILE" ]]; then
+            DTB_FILE="$(find "$OUT_BOOT" -type f -name 'mt6768.dtb' -print -quit)"
+          fi
+
+          if [[ -z "$DTB_FILE" || ! -s "$DTB_FILE" ]]; then
+            echo "ERROR: MT6768 DTB not found for KPM patch."
+            find "$OUT_BOOT" -type f -name '*.dtb'
+            exit 1
+          fi
+
+          cp "$DTB_FILE" .
+
+          echo "Applying KPM patch..."
           ./patch_linux
 
-          test -s oImage || {
-            echo "ERROR: KPM patch did not produce oImage"
+          if [[ ! -s oImage ]]; then
+            echo "ERROR: patch_linux did not produce oImage."
             exit 1
-          }
+          fi
 
           mv -f oImage Image
           gzip -kf Image
-          cat Image.gz ./*.dtb > Image.gz-dtb
+
+          cat Image.gz "$(basename "$DTB_FILE")" > Image.gz-dtb
 
           mv -f Image.gz-dtb "$OUT_BOOT/$KERNEL_IMAGE_NAME"
 
@@ -857,7 +842,8 @@ jobs:
               rm AnyKernel3.tar.zst
               ;;
             *.git)
-              git clone --depth=1 -b "$ANYKERNEL3_BRANCH" "$ANYKERNEL3_SOURCE" AnyKernel3
+              git clone --depth=1 -b "$ANYKERNEL3_BRANCH" \
+                "$ANYKERNEL3_SOURCE" AnyKernel3
               ;;
             *)
               wget -nv -O AnyKernel3.zip "$ANYKERNEL3_SOURCE"
@@ -875,10 +861,12 @@ jobs:
             rmdir "${ak_dirs[0]}" 2>/dev/null || true
           fi
 
-          cp "android-kernel/out/arch/${KERNEL_ARCH}/boot/${KERNEL_IMAGE_NAME}" AnyKernel3/
+          cp "android-kernel/out/arch/${KERNEL_ARCH}/boot/${KERNEL_IMAGE_NAME}" \
+            AnyKernel3/
 
           if [[ "${CHECK_DTBO_IS_OK:-false}" == "true" ]]; then
-            cp "android-kernel/out/arch/${KERNEL_ARCH}/boot/dtbo.img" AnyKernel3/
+            cp "android-kernel/out/arch/${KERNEL_ARCH}/boot/dtbo.img" \
+              AnyKernel3/
           fi
 
           rm -rf AnyKernel3/.git AnyKernel3/.github AnyKernel3/README.md
@@ -897,7 +885,8 @@ jobs:
 
           tools/unpack_bootimg.py --boot_img boot-source.img
 
-          cp "android-kernel/out/arch/${KERNEL_ARCH}/boot/${KERNEL_IMAGE_NAME}" out/kernel
+          cp "android-kernel/out/arch/${KERNEL_ARCH}/boot/${KERNEL_IMAGE_NAME}" \
+            out/kernel
 
           tools/mkbootimg.py $FORMAT_MKBOOTING -o boot.img
 
@@ -933,7 +922,7 @@ jobs:
         if: env.CHECK_FILE_IS_OK == 'true' && env.USE_ANYKERNEL3 == 'true'
         uses: actions/upload-artifact@v6
         with:
-          name: ${{ env.ANDROID_TAG }}${{ env.KERNEL_LOCALVERSION }}-${{ env.DEVICE }}-${{ env.BUILD_TIME }}${{ env.UPLOADNAME }}
+          name: ${{ env.ANDROID_TAG }}${{ env.KERNEL_LOCALVERSION }}-${{ env.DEVICE }}-${{ env.BUILD_TIME }}
           path: kernel_workspace/AnyKernel3/*
 
       # ==========================================
@@ -944,7 +933,7 @@ jobs:
         if: env.CHECK_FILE_IS_OK == 'true'
         uses: actions/upload-artifact@v6
         with:
-          name: ${{ env.KERNEL_IMAGE_NAME }}-${{ env.KERNEL_LOCALVERSION }}-${{ env.UPLOADNAME }}-${{ env.DEVICE }}-${{ env.BUILD_TIME }}
+          name: ${{ env.KERNEL_IMAGE_NAME }}${{ env.KERNEL_LOCALVERSION }}${{ env.UPLOADNAME }}-${{ env.DEVICE }}-${{ env.BUILD_TIME }}
           path: kernel_workspace/android-kernel/out/arch/${{ env.KERNEL_ARCH }}/boot/${{ env.KERNEL_IMAGE_NAME }}
 
       # ==========================================
@@ -966,5 +955,5 @@ jobs:
         if: env.MAKE_BOOT_IMAGE_IS_OK == 'true'
         uses: actions/upload-artifact@v6
         with:
-          name: boot-${{ env.KERNEL_LOCALVERSION }}-${{ env.UPLOADNAME }}-${{ env.DEVICE }}-${{ env.BUILD_TIME }}
+          name: boot${{ env.KERNEL_LOCALVERSION }}${{ env.UPLOADNAME }}-${{ env.DEVICE }}-${{ env.BUILD_TIME }}
           path: kernel_workspace/boot.img
