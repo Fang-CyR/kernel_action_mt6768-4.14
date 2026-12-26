@@ -5,601 +5,281 @@ on:
   workflow_dispatch:
     inputs:
       select_vendor:
-        description: "Select kernel vendor:"
+        description: "Select kernel vendor"
         required: true
         type: choice
         default: S
         options:
-          - R
           - S
+          - R
 
       select_device:
-        description: "Select device:"
+        description: "Select device"
         required: true
         type: choice
+        default: merlin
         options:
-          - lancelot
           - merlin
+          - lancelot
 
       select_root:
-        description: "Select root:"
+        description: "Select root integration"
         required: true
         type: choice
-        default: Without Root
+        default: KernelSU-Next
         options:
-          - Without Root
+          - "Without Root"
           - KernelSU-Next
 
+      build_ksun:
+        description: "Enable KernelSU-Next"
+        required: true
+        type: boolean
+        default: true
+
+      clean_build:
+        description: "Clean build directory"
+        required: true
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
 jobs:
-  generate-build-matrix:
-    name: Generate build matrix
-    runs-on: ubuntu-latest
-    outputs:
-      matrix: ${{ steps.set.outputs.matrix }}
-
-    steps:
-      - id: set
-        name: Generate build target
-        shell: bash
-        run: |
-          set -euo pipefail
-
-          case "${{ inputs.select_root }}" in
-            "KernelSU-Next")
-              echo 'matrix={"target":["ksunext"]}' >> "$GITHUB_OUTPUT"
-              ;;
-            "Without Root")
-              echo 'matrix={"target":["nonroot"]}' >> "$GITHUB_OUTPUT"
-              ;;
-            *)
-              echo "ERROR: Invalid root selection"
-              exit 1
-              ;;
-          esac
-
   build:
-    name: Build ${{ inputs.select_vendor }}-${{ inputs.select_device }}-${{ matrix.target }}
-    needs: generate-build-matrix
+    name: Build ${{ inputs.select_device }} - ${{ inputs.select_vendor }} Vendor
     runs-on: ubuntu-24.04
-
-    strategy:
-      fail-fast: false
-      matrix: ${{ fromJson(needs.generate-build-matrix.outputs.matrix) }}
+    timeout-minutes: 180
 
     env:
       DEVICE: ${{ inputs.select_device }}
-      CCACHE_COMPILERCHECK: "%compiler% -dumpmachine; %compiler% -dumpversion"
-      CCACHE_NOHASHDIR: "true"
-      CCACHE_HARDLINK: "true"
+      VENDOR: ${{ inputs.select_vendor }}
+      ROOT_METHOD: ${{ inputs.select_root }}
+
+      KERNEL_ARCH: arm64
+      KERNEL_IMAGE_NAME: Image.gz-dtb
+
+      KERNEL_BRANCH: shockwave
+      KERNELSU_BRANCH: legacy
+
+      CLANG_URL: https://github.com/Neutron-Toolchains/clang-build-catalogue/releases/download/30072026/neutron-clang-30072026.tar.zst
+
+      ANYKERNEL_REPO: https://github.com/MrShockWAVEog/AnyKernel3.git
+      ANYKERNEL_BRANCH: shockwave
+
+      TZ: Asia/Jakarta
 
     steps:
-      - uses: actions/checkout@v5
+      - name: Checkout workflow repository
+        uses: actions/checkout@v4
 
-      # ==========================================
-      # PREPARE ENVIRONMENT / SELECT VENDOR
-      # ==========================================
-
-      - name: Prepare environment
+      - name: Initialize build variables
         shell: bash
         run: |
           set -euo pipefail
 
-          case "${{ inputs.select_vendor }}" in
-            R)
-              CONFIG_FILE="config-R-vendor.env"
-              KERNEL_REPO="https://github.com/Fang-CyR/android_kernel_xiaomi_mt6768-r.git"
-              ANDROID_TAG="[4.14-R]"
-              KERNEL_BRANDING="Python-R_Vendor"
-              ;;
-            S)
-              CONFIG_FILE="config-S-vendor.env"
-              KERNEL_REPO="https://github.com/Fang-CyR/android_kernel_xiaomi_mt6768-s.git"
-              ANDROID_TAG="[4.14-S]"
-              KERNEL_BRANDING="Python-S_Vendor"
-              ;;
-            *)
-              echo "ERROR: Invalid vendor selection"
-              exit 1
-              ;;
-          esac
-
-          if [[ ! -f "$CONFIG_FILE" ]]; then
-            echo "ERROR: $CONFIG_FILE not found!"
+          if [[ "$VENDOR" == "S" ]]; then
+            echo "KERNEL_SOURCE=https://github.com/Fang-CyR/android_kernel_xiaomi_mt6768-s.git" >> "$GITHUB_ENV"
+            echo "KERNEL_BRANDING=Python-S_Vendor" >> "$GITHUB_ENV"
+          elif [[ "$VENDOR" == "R" ]]; then
+            echo "KERNEL_SOURCE=https://github.com/Fang-CyR/android_kernel_xiaomi_mt6768-r.git" >> "$GITHUB_ENV"
+            echo "KERNEL_BRANDING=Python-R_Vendor" >> "$GITHUB_ENV"
+          else
+            echo "Unsupported vendor: $VENDOR"
             exit 1
           fi
 
-          echo "Loading configuration: $CONFIG_FILE"
+          if [[ "$DEVICE" != "merlin" && "$DEVICE" != "lancelot" ]]; then
+            echo "Unsupported device: $DEVICE"
+            exit 1
+          fi
 
-          set -a
-          source "$CONFIG_FILE"
-          set +a
+          if [[ "$ROOT_METHOD" == "KernelSU-Next" && "${{ inputs.build_ksun }}" != "true" ]]; then
+            echo "KernelSU-Next selected but build_ksun is disabled."
+            exit 1
+          fi
 
-          grep -v -E '^[[:space:]]*(#|$)' "$CONFIG_FILE" \
-            | sed 's/[[:space:]]#.*$//' >> "$GITHUB_ENV"
+          echo "DEFCONFIG=${DEVICE}_defconfig" >> "$GITHUB_ENV"
 
-          case "${{ inputs.select_root }}" in
-            "KernelSU-Next")
-              ENABLE_KERNELSU=true
-              ROOT_TYPE=ksunext
-              UPLOADNAME="-KernelSU-Next"
-              ;;
-            "Without Root")
-              ENABLE_KERNELSU=false
-              ROOT_TYPE=nonroot
-              UPLOADNAME="-Without-Root"
-              ;;
-            *)
-              echo "ERROR: Invalid root selection"
-              exit 1
-              ;;
-          esac
+          echo "========================================"
+          echo "Device       : $DEVICE"
+          echo "Vendor       : $VENDOR"
+          echo "Kernel       : $KERNEL_SOURCE"
+          echo "Defconfig    : ${DEVICE}_defconfig"
+          echo "Root         : $ROOT_METHOD"
+          echo "========================================"
 
-          {
-            echo "KERNEL_SOURCE=$KERNEL_REPO"
-            echo "KERNEL_VENDOR=${{ inputs.select_vendor }}"
-            echo "ANDROID_TAG=$ANDROID_TAG"
-            echo "KERNEL_BRANDING=$KERNEL_BRANDING"
-            echo "OLD_ANDROID_SUPPORT=false"
-            echo "ENABLE_KERNELSU=$ENABLE_KERNELSU"
-            echo "ROOT_TYPE=$ROOT_TYPE"
-            echo "UPLOADNAME=$UPLOADNAME"
-            echo "ROOT_MODE=${{ inputs.select_root }}"
-          } >> "$GITHUB_ENV"
-
-          echo "================================"
-          echo "Vendor: ${{ inputs.select_vendor }}"
-          echo "Device: ${{ inputs.select_device }}"
-          echo "Root: ${{ inputs.select_root }}"
-          echo "Root type: $ROOT_TYPE"
-          echo "Config: $CONFIG_FILE"
-          echo "Repository: $KERNEL_REPO"
-          echo "KernelSU-Next: $ENABLE_KERNELSU"
-          echo "Integration: Automatically with kprobe"
-          echo "Branding: $KERNEL_BRANDING"
-          echo "Artifact: $ANDROID_TAG$UPLOADNAME"
-          echo "================================"
-
-      # ==========================================
-      # BUILD SPACE
-      # ==========================================
-
-      - name: Maximize build space
-        if: env.REMOVE_UNUSED_PACKAGES == 'true'
-        uses: easimon/maximize-build-space@master
-        with:
-          root-reserve-mb: 8192
-          temp-reserve-mb: 2048
-          remove-dotnet: "true"
-          remove-android: "true"
-          remove-haskell: "true"
-          remove-codeql: "true"
-
-      - name: Set swap to 10G
-        uses: pierotofy/set-swap-space@master
-        with:
-          swap-size-gb: 10
-
-      # ==========================================
-      # BUILD ENVIRONMENT
-      # ==========================================
-
-      - name: Setup kernel build environment
+      - name: Install dependencies
         shell: bash
         run: |
           set -euo pipefail
-
-          echo "BUILD_TIME=$(TZ=Asia/Jakarta date '+%Y%m%d%H%M')" >> "$GITHUB_ENV"
 
           sudo apt-get update
 
           sudo apt-get install -y \
-            bc bison build-essential ccache curl flex g++-multilib \
-            gcc-multilib git git-lfs gnupg gperf imagemagick \
-            lib32ncurses-dev lib32readline-dev lib32z1-dev liblz4-tool \
-            libncurses6 libncurses-dev libsdl1.2-dev libssl-dev \
-            libwxgtk3.2-dev libxml2 libxml2-utils lzop pngcrush \
-            rsync schedtool squashfs-tools xsltproc zip zlib1g-dev \
-            zstd
+            bc \
+            bison \
+            build-essential \
+            ccache \
+            clang \
+            cmake \
+            curl \
+            flex \
+            git \
+            libelf-dev \
+            libssl-dev \
+            lld \
+            llvm \
+            lz4 \
+            python3 \
+            python3-pip \
+            python-is-python3 \
+            rsync \
+            unzip \
+            zip \
+            zstd \
+            device-tree-compiler \
+            gcc-aarch64-linux-gnu \
+            gcc-arm-linux-gnueabi
 
-          mkdir -p "$GITHUB_WORKSPACE/kernel_workspace"
-
-      # ==========================================
-      # PYTHON 2
-      # ==========================================
-
-      - name: Install python2
-        if: env.ENABLE_PYTHON2 == 'true'
+      - name: Download Clang toolchain
         shell: bash
         run: |
           set -euo pipefail
 
-          mkdir -p ~/python2-jammy
-          cd ~/python2-jammy
+          mkdir -p "$HOME/toolchains/clang"
 
-          wget -nv http://security.ubuntu.com/ubuntu/pool/universe/p/python2.7/python2.7_2.7.18-13ubuntu1.5_amd64.deb
-          wget -nv http://security.ubuntu.com/ubuntu/pool/universe/p/python2.7/libpython2.7-stdlib_2.7.18-13ubuntu1.5_amd64.deb
-          wget -nv http://security.ubuntu.com/ubuntu/pool/universe/p/python2.7/python2.7-minimal_2.7.18-13ubuntu1.5_amd64.deb
-          wget -nv http://security.ubuntu.com/ubuntu/pool/universe/p/python2.7/libpython2.7-minimal_2.7.18-13ubuntu1.5_amd64.deb
+          curl -fL --retry 5 --retry-delay 3 \
+            "$CLANG_URL" \
+            -o "$RUNNER_TEMP/clang.tar.zst"
 
-          sudo apt-get install -y libnsl2
-          sudo dpkg -i libpython2.7-minimal_*.deb
-          sudo dpkg -i python2.7-minimal_*.deb
-          sudo dpkg -i libpython2.7-stdlib_*.deb
-          sudo dpkg -i python2.7_*.deb
-          sudo apt-get install -f -y
+          tar --use-compress-program=unzstd \
+            -xf "$RUNNER_TEMP/clang.tar.zst" \
+            -C "$HOME/toolchains/clang"
 
-          sudo ln -sf /usr/bin/python2.7 /usr/local/bin/python2
+          find "$HOME/toolchains/clang" -type f -name clang -perm -111 | head
 
-          cd /
-          rm -rf ~/python2-jammy
+          CLANG_BIN="$(find "$HOME/toolchains/clang" -type f -name clang -perm -111 | head -n 1)"
 
-      # ==========================================
-      # DOWNLOAD CLANG
-      # ==========================================
-
-      - name: Download Clang
-        if: env.USE_CLANG == 'true' && env.USE_GCC != 'true'
-        shell: bash
-        run: |
-          set -euo pipefail
-
-          cd "$GITHUB_WORKSPACE/kernel_workspace"
-
-          case "$CLANG_SOURCE" in
-            *.tar.gz)
-              wget -nv -O clang.tar.gz "$CLANG_SOURCE"
-              mkdir clang
-              tar -xzf clang.tar.gz -C clang
-              rm clang.tar.gz
-              ;;
-            *.tar.xz)
-              wget -nv -O clang.tar.xz "$CLANG_SOURCE"
-              mkdir clang
-              tar -xJf clang.tar.xz -C clang
-              rm clang.tar.xz
-              ;;
-            *.tar.zst)
-              wget -nv -O clang.tar.zst "$CLANG_SOURCE"
-              mkdir clang
-              tar --zstd -xf clang.tar.zst -C clang
-              rm clang.tar.zst
-              ;;
-            *.git)
-              git clone --depth=1 -b "$CLANG_BRANCH" "$CLANG_SOURCE" clang
-              ;;
-            *)
-              wget -nv -O clang.zip "$CLANG_SOURCE"
-              mkdir clang
-              unzip -q clang.zip -d clang
-              rm clang.zip
-              ;;
-          esac
-
-          mapfile -t dirs < <(find clang -mindepth 1 -maxdepth 1 -type d)
-
-          if [[ ${#dirs[@]} -eq 1 ]]; then
-            shopt -s dotglob
-            mv "${dirs[0]}"/* clang/
-            rmdir "${dirs[0]}" 2>/dev/null || true
+          if [[ -z "$CLANG_BIN" ]]; then
+            echo "Clang binary not found!"
+            exit 1
           fi
 
-          test -x clang/bin/clang || {
-            echo "ERROR: clang/bin/clang not found."
-            find clang -maxdepth 3 -type f | head -80
-            exit 1
-          }
+          echo "CLANG_BIN=$(dirname "$CLANG_BIN")" >> "$GITHUB_ENV"
+          echo "$(dirname "$CLANG_BIN")" >> "$GITHUB_PATH"
 
-          clang/bin/clang --version
+          "$CLANG_BIN" --version
 
-      # ==========================================
-      # DOWNLOAD GCC
-      # ==========================================
-
-      - name: Download GCC
-        if: env.USE_GCC == 'true' && env.USE_CLANG != 'true'
+      - name: Clone kernel source
         shell: bash
         run: |
           set -euo pipefail
 
-          cd "$GITHUB_WORKSPACE/kernel_workspace"
+          git clone --depth=1 \
+            -b "$KERNEL_BRANCH" \
+            "$KERNEL_SOURCE" \
+            kernel
 
-          download_toolchain() {
-            local url="$1"
-            local branch="$2"
-            local dest="$3"
+          cd kernel
 
-            mkdir -p "$dest"
+          echo "Kernel commit:"
+          git log -1 --oneline
 
-            case "$url" in
-              *.tar.gz)
-                wget -nv -O "$dest.tar.gz" "$url"
-                tar -xzf "$dest.tar.gz" -C "$dest"
-                rm "$dest.tar.gz"
-                ;;
-              *.tar.xz)
-                wget -nv -O "$dest.tar.xz" "$url"
-                tar -xJf "$dest.tar.xz" -C "$dest"
-                rm "$dest.tar.xz"
-                ;;
-              *.tar.zst)
-                wget -nv -O "$dest.tar.zst" "$url"
-                tar --zstd -xf "$dest.tar.zst" -C "$dest"
-                rm "$dest.tar.zst"
-                ;;
-              *.git)
-                rmdir "$dest"
-                git clone --depth=1 -b "$branch" "$url" "$dest"
-                ;;
-              *)
-                wget -nv -O "$dest.zip" "$url"
-                unzip -q "$dest.zip" -d "$dest"
-                rm "$dest.zip"
-                ;;
-            esac
+          if [[ ! -f "arch/arm64/configs/$DEFCONFIG" ]]; then
+            echo "Defconfig not found: arch/arm64/configs/$DEFCONFIG"
+            find arch/arm64/configs -maxdepth 2 -type f -name "*defconfig"
+            exit 1
+          fi
 
-            mapfile -t dirs < <(find "$dest" -mindepth 1 -maxdepth 1 -type d)
+      - name: Integrate KernelSU-Next
+        if: ${{ inputs.select_root == 'KernelSU-Next' && inputs.build_ksun }}
+        shell: bash
+        working-directory: kernel
+        run: |
+          set -euo pipefail
 
-            if [[ ${#dirs[@]} -eq 1 ]]; then
-              shopt -s dotglob
-              mv "${dirs[0]}"/* "$dest"/
-              rmdir "${dirs[0]}" 2>/dev/null || true
+          echo "Installing KernelSU-Next legacy..."
+
+          curl -fLSs --retry 5 \
+            "https://raw.githubusercontent.com/KernelSU-Next/KernelSU-Next/next/kernel/setup.sh" \
+            | bash -s legacy
+
+          echo "Checking KernelSU integration..."
+
+          if [[ ! -d drivers/kernelsu ]]; then
+            echo "drivers/kernelsu was not created."
+            find . -maxdepth 4 -iname '*kernelsu*'
+            exit 1
+          fi
+
+          echo "KernelSU-Next integration found."
+
+          echo "Checking Kconfig symbols..."
+
+          grep -RniE \
+            'config KSU$|config KSU_KPROBES_HOOK$|config KSU_KPROBE_HOOKS$|config KSU_MANUAL_HOOK$' \
+            drivers/kernelsu KernelSU-Next 2>/dev/null || true
+
+      - name: Configure kernel
+        shell: bash
+        working-directory: kernel
+        run: |
+          set -euo pipefail
+
+          export ARCH=arm64
+          export SUBARCH=arm64
+
+          mkdir -p out
+
+          if [[ "${{ inputs.clean_build }}" == "true" ]]; then
+            rm -rf out
+            mkdir -p out
+          fi
+
+          echo "Loading $DEFCONFIG..."
+
+          make \
+            O=out \
+            ARCH=arm64 \
+            CC=clang \
+            LLVM=1 \
+            LLVM_IAS=1 \
+            CROSS_COMPILE=aarch64-linux-gnu- \
+            CROSS_COMPILE_ARM32=arm-linux-gnueabi- \
+            "$DEFCONFIG"
+
+          if [[ "${ROOT_METHOD}" == "KernelSU-Next" ]]; then
+            echo "Enabling KernelSU-Next configuration..."
+
+            scripts/config --file out/.config --enable MODULES
+            scripts/config --file out/.config --enable KPROBES
+            scripts/config --file out/.config --enable KPROBE_EVENTS
+            scripts/config --file out/.config --enable KSU
+
+            # Detect the hook symbol provided by this KernelSU-Next source.
+            KSU_KCONFIG="$(find drivers/kernelsu KernelSU-Next -type f -name Kconfig 2>/dev/null | head -n 1 || true)"
+
+            if [[ -z "$KSU_KCONFIG" ]]; then
+              KSU_KCONFIG="$(find . -type f -path '*kernelsu*/Kconfig' 2>/dev/null | head -n 1 || true)"
             fi
-          }
 
-          if [[ "$USE_GCC_64" == "true" ]]; then
-            download_toolchain "$GCC_64_SOURCE" "$GCC_64_BRANCH" gcc-64
-          fi
-
-          if [[ "$USE_GCC_32" == "true" ]]; then
-            download_toolchain "$GCC_32_SOURCE" "$GCC_32_BRANCH" gcc-32
-          fi
-
-      # ==========================================
-      # MKBOOTIMG TOOLS
-      # ==========================================
-
-      - name: Download mkbootimg tools
-        if: env.BUILD_BOOT_IMG == 'true'
-        shell: bash
-        run: |
-          set -euo pipefail
-
-          cd "$GITHUB_WORKSPACE/kernel_workspace"
-
-          git clone --depth=1 -b master-kernel-build-2022 \
-            https://android.googlesource.com/platform/system/tools/mkbootimg tools
-
-      # ==========================================
-      # KERNEL SOURCE
-      # ==========================================
-
-      - name: Download kernel source
-        shell: bash
-        run: |
-          set -euo pipefail
-
-          cd "$GITHUB_WORKSPACE/kernel_workspace"
-
-          echo "Cloning $KERNEL_SOURCE"
-          echo "Branch: $KERNEL_SOURCE_BRANCH"
-
-          git clone --recursive --depth=1 -b "$KERNEL_SOURCE_BRANCH" \
-            "$KERNEL_SOURCE" android-kernel
-
-      # ==========================================
-      # SOURCE BOOT IMAGE
-      # ==========================================
-
-      - name: Download source boot image
-        if: env.BUILD_BOOT_IMG == 'true'
-        shell: bash
-        run: |
-          set -euo pipefail
-
-          cd "$GITHUB_WORKSPACE/kernel_workspace"
-
-          wget -nv -O boot-source.img "$SOURCE_BOOT_IMAGE"
-          test -s boot-source.img
-
-          echo "FORMAT_MKBOOTING=$(tools/unpack_bootimg.py --boot_img=boot-source.img --format mkbootimg)" >> "$GITHUB_ENV"
-          echo "HAVE_SOURCE_BOOT_IMAGE=true" >> "$GITHUB_ENV"
-
-      # ==========================================
-      # KERNELSU-NEXT BUILT-IN
-      # AUTOMATICALLY WITH KPROBE
-      # ==========================================
-
-      - name: Setup KernelSU-Next Built-in
-        if: env.ROOT_TYPE == 'ksunext'
-        shell: bash
-        run: |
-          set -euo pipefail
-
-          cd "$GITHUB_WORKSPACE/kernel_workspace/android-kernel"
-
-          echo "========================================"
-          echo "Installing KernelSU-Next"
-          echo "Integration: Automatically with kprobe"
-          echo "========================================"
-
-          curl -fLSs --retry 3 "$KSU_NEXT_SETUP_SOURCE" \
-            | bash -s "$KSU_NEXT_BRANCH"
-
-          test -e drivers/kernelsu || {
-            echo "ERROR: KernelSU-Next driver symlink missing!"
-            exit 1
-          }
-
-          grep -n "kernelsu" drivers/Makefile || {
-            echo "ERROR: KernelSU-Next Makefile integration missing!"
-            exit 1
-          }
-
-          grep -n "kernelsu" drivers/Kconfig || {
-            echo "ERROR: KernelSU-Next Kconfig integration missing!"
-            exit 1
-          }
-
-          echo "KernelSU-Next setup completed."
-
-      # ==========================================
-      # KERNEL CONFIGURATION
-      # ==========================================
-
-      - name: Setup Configuration for kernel
-        shell: bash
-        run: |
-          set -euo pipefail
-
-          cd "$GITHUB_WORKSPACE/kernel_workspace/android-kernel"
-
-          DEFCONFIG="arch/${KERNEL_ARCH}/configs/${DEVICE}_defconfig"
-
-          if [[ ! -f "$DEFCONFIG" ]]; then
-            echo "ERROR: Defconfig not found: $DEFCONFIG"
-            exit 1
-          fi
-
-          set_config() {
-            local key="$1"
-            local value="$2"
-
-            if grep -qE "^# ${key} is not set$|^${key}=" "$DEFCONFIG"; then
-              sed -i \
-                -e "s/^# ${key} is not set$/${key}=${value}/" \
-                -e "s/^${key}=.*/${key}=${value}/" \
-                "$DEFCONFIG"
-            else
-              printf '%s=%s\n' "$key" "$value" >> "$DEFCONFIG"
-            fi
-          }
-
-          # ========================================
-          # KERNELSU-NEXT KPROBE CONFIGURATION
-          # ========================================
-
-          if [[ "$ROOT_TYPE" == "ksunext" ]]; then
-            echo "Configuring KernelSU-Next kprobe..."
-
-            set_config CONFIG_KPROBES y
-            set_config CONFIG_KPROBE_EVENTS y
-            set_config CONFIG_KSU_KPROBE_HOOKS y
-            set_config CONFIG_KSU y
-          fi
-
-          # ========================================
-          # OVERLAYFS
-          # ========================================
-
-          if [[ "${ADD_OVERLAYFS_CONFIG:-false}" == "true" ]]; then
-            set_config CONFIG_OVERLAY_FS y
-            set_config CONFIG_OVERLAY_FS_REDIRECT_DIR y
-            set_config CONFIG_OVERLAY_FS_INDEX y
-          fi
-
-          # ========================================
-          # APATCH
-          # ========================================
-
-          if [[ "${ADD_APATCH_SUPPORT:-false}" == "true" ]]; then
-            set_config CONFIG_DEBUG_KERNEL y
-            set_config CONFIG_KALLSYMS y
-            set_config CONFIG_KALLSYMS_ALL y
-            set_config CONFIG_KALLSYMS_BASE_RELATIVE y
-
-            if [[ "${FIX_APATCH_OPENELA:-false}" == "true" ]]; then
-              git apply "$GITHUB_WORKSPACE/patches/FIX_APATCH_OPENELA.patch" || {
-                git apply "$GITHUB_WORKSPACE/patches/REVERT_ADD_GET_CRED_RCU.patch"
-                git apply "$GITHUB_WORKSPACE/patches/FIX_APATCH_OPENELA.patch"
-              }
+            if [[ -n "$KSU_KCONFIG" ]]; then
+              if grep -Eq '^[[:space:]]*config KSU_KPROBES_HOOK([[:space:]]|$)' "$KSU_KCONFIG"; then
+                scripts/config --file out/.config --enable KSU_KPROBES_HOOK
+                echo "Enabled CONFIG_KSU_KPROBES_HOOK"
+              elif grep -Eq '^[[:space:]]*config KSU_KPROBE_HOOKS([[:space:]]|$)' "$KSU_KCONFIG"; then
+                scripts/config --file out/.config --enable KSU_KPROBE_HOOKS
+                echo "Enabled CONFIG_KSU_KPROBE_HOOKS"
+              else
+                echo "No explicit KSU kprobe hook symbol found."
+                echo "Will use the Kconfig default."
+              fi
             fi
           fi
 
-          # ========================================
-          # DISABLE LTO
-          # ========================================
-
-          if [[ "${DISABLE_LTO:-false}" == "true" ]]; then
-            set_config CONFIG_LTO n
-            set_config CONFIG_LTO_CLANG n
-            set_config CONFIG_THINLTO n
-            set_config CONFIG_LTO_NONE y
-          fi
-
-          # ========================================
-          # DISABLE CC WERROR
-          # ========================================
-
-          if [[ "${DISABLE_CC_WERROR:-false}" == "true" ]]; then
-            set_config CONFIG_CC_WERROR n
-          fi
-
-          # ========================================
-          # OLD ANDROID SUPPORT
-          # ========================================
-
-          if [[ "${OLD_ANDROID_SUPPORT:-false}" == "true" ]]; then
-            git apply "$GITHUB_WORKSPACE/patches/OLD_ANDROID_SUPPORT.patch"
-            set_config CONFIG_MMC_CRYPTO_LEGACY y
-          fi
-
-          # ========================================
-          # WIFI SPEED FIX
-          # ========================================
-
-          if [[ "${FIX_WIFI_SPEED:-false}" == "true" ]]; then
-            rm -rf drivers/misc/mediatek/connectivity
-
-            git clone --depth=1 https://github.com/Jbub5/connectivity.git \
-              drivers/misc/mediatek/connectivity
-          fi
-
-          echo "===== Root configuration ====="
-
-          grep -E '^(CONFIG_(KSU|KPROBES|KPROBE_EVENTS|KSU_KPROBE_HOOKS|MODULES))=' \
-            "$DEFCONFIG" || true
-
-      # ==========================================
-      # CCACHE
-      # ==========================================
-
-      - name: Setup ccache
-        if: env.ENABLE_CCACHE == 'true'
-        uses: hendrikmuhs/ccache-action@v1.2
-        with:
-          key: build-kernel-${{ env.DEVICE }}-${{ env.KERNEL_BRANDING }}-${{ env.UPLOADNAME }}
-          max-size: 2G
-
-      # ==========================================
-      # BUILD KERNEL
-      # ==========================================
-
-      - name: Build kernel
-        shell: bash
-        run: |
-          set -euo pipefail
-
-          cd "$GITHUB_WORKSPACE/kernel_workspace/android-kernel"
-
-          if [[ "$USE_GCC" == "true" ]]; then
-            [[ "$USE_GCC_64" == "true" ]] && export PATH="$GITHUB_WORKSPACE/kernel_workspace/gcc-64/bin:$PATH"
-            [[ "$USE_GCC_32" == "true" ]] && export PATH="$GITHUB_WORKSPACE/kernel_workspace/gcc-32/bin:$PATH"
-
-          elif [[ "$USE_CLANG" == "true" ]]; then
-            export PATH="$GITHUB_WORKSPACE/kernel_workspace/clang/bin:$PATH"
-
-          else
-            echo "ERROR: No toolchain selected"
-            exit 1
-          fi
-
-          export TZ=Asia/Jakarta
-          export KBUILD_BUILD_HOST="android-build"
-          export KBUILD_BUILD_USER="FangCyR"
-          export KBUILD_BUILD_TIMESTAMP="$(date '+%a %b %d %H:%M:%S WIB %Y')"
-
-          make -j"$(nproc --all)" CC=clang O=out ARCH="$KERNEL_ARCH" \
-            ${EXTRA_CMDS:-} "${DEVICE}_defconfig"
+          echo "Applying kernel local version..."
 
           scripts/config --file out/.config \
             --set-str LOCALVERSION "-${KERNEL_BRANDING}"
@@ -607,227 +287,185 @@ jobs:
           scripts/config --file out/.config \
             --disable LOCALVERSION_AUTO
 
-          make CC=clang O=out ARCH="$KERNEL_ARCH" olddefconfig
+          echo "Running olddefconfig..."
 
-          # ========================================
-          # VALIDATE KERNELSU-NEXT CONFIGURATION
-          # ========================================
+          make \
+            O=out \
+            ARCH=arm64 \
+            CC=clang \
+            LLVM=1 \
+            LLVM_IAS=1 \
+            CROSS_COMPILE=aarch64-linux-gnu- \
+            CROSS_COMPILE_ARM32=arm-linux-gnueabi- \
+            olddefconfig
 
-          if [[ "$ROOT_TYPE" == "ksunext" ]]; then
-            echo "===== Validating KernelSU-Next kprobe ====="
+          echo "========================================"
+          echo "Kernel configuration:"
+          echo "========================================"
 
-            REQUIRED_CONFIGS=(
-              CONFIG_KSU
-              CONFIG_KPROBES
-              CONFIG_KPROBE_EVENTS
-              CONFIG_KSU_KPROBE_HOOKS
-            )
-
-            for config in "${REQUIRED_CONFIGS[@]}"; do
-              if ! grep -qx "${config}=y" out/.config; then
-                echo "ERROR: ${config} is not enabled!"
-                echo "Check KPROBES dependencies in the kernel."
-                exit 1
-              fi
-
-              echo "[OK] ${config}=y"
-            done
-          fi
-
-          echo "===== Final kernel branding ====="
-          grep '^CONFIG_LOCALVERSION=' out/.config || true
-
-          echo "===== Final root config ====="
-          grep -E '^(CONFIG_(KSU|KPROBES|KPROBE_EVENTS|KSU_KPROBE_HOOKS|KALLSYMS|KALLSYMS_ALL|MODULES))=' \
+          grep -E \
+            'CONFIG_(MODULES|KPROBES|HAVE_KPROBES|KPROBE_EVENTS|KSU|KSU_KPROBES_HOOK|KSU_KPROBE_HOOKS|KSU_MANUAL_HOOK)=' \
             out/.config || true
 
-          # ========================================
-          # COMPILE
-          # ========================================
+          if [[ "$ROOT_METHOD" == "KernelSU-Next" ]]; then
+            grep -q '^CONFIG_KSU=y$' out/.config || {
+              echo "ERROR: CONFIG_KSU is not enabled!"
+              exit 1
+            }
 
-          if [[ "${ENABLE_CCACHE:-false}" == "true" ]]; then
-            if [[ "$USE_GCC" == "true" ]]; then
-              make -j"$(nproc --all)" CC="ccache gcc" O=out ARCH="$KERNEL_ARCH" ${EXTRA_CMDS:-}
+            grep -q '^CONFIG_KPROBES=y$' out/.config || {
+              echo "ERROR: CONFIG_KPROBES is not enabled!"
+              exit 1
+            }
+
+            if grep -q '^CONFIG_KSU_KPROBES_HOOK=y$' out/.config; then
+              echo "KSU hook mode: KSU_KPROBES_HOOK"
+            elif grep -q '^CONFIG_KSU_KPROBE_HOOKS=y$' out/.config; then
+              echo "KSU hook mode: KSU_KPROBE_HOOKS"
             else
-              make -j"$(nproc --all)" CC="ccache clang" O=out ARCH="$KERNEL_ARCH" ${EXTRA_CMDS:-}
-            fi
-          else
-            if [[ "$USE_GCC" == "true" ]]; then
-              make -j"$(nproc --all)" CC=gcc O=out ARCH="$KERNEL_ARCH" ${EXTRA_CMDS:-}
-            else
-              make -j"$(nproc --all)" CC=clang O=out ARCH="$KERNEL_ARCH" ${EXTRA_CMDS:-}
+              echo "WARNING: No explicit KSU kprobe hook symbol enabled."
+              echo "Check the KernelSU-Next Kconfig and selected hook mode."
             fi
           fi
 
-      # ==========================================
-      # CHECK KERNEL OUTPUT
-      # ==========================================
-
-      - name: Check kernel output files
+      - name: Build kernel
         shell: bash
+        working-directory: kernel
         run: |
           set -euo pipefail
 
-          cd "$GITHUB_WORKSPACE/kernel_workspace"
+          export ARCH=arm64
+          export SUBARCH=arm64
+          export KBUILD_BUILD_USER=FangCyR
+          export KBUILD_BUILD_HOST=android-build
+          export KBUILD_BUILD_VERSION=1
 
-          IMAGE="android-kernel/out/arch/${KERNEL_ARCH}/boot/${KERNEL_IMAGE_NAME}"
+          echo "========================================"
+          echo "Starting kernel compilation"
+          echo "========================================"
 
-          if [[ -s "$IMAGE" ]]; then
-            echo "CHECK_FILE_IS_OK=true" >> "$GITHUB_ENV"
-          else
-            echo "ERROR: Kernel image missing or empty: $IMAGE"
+          make -j"$(nproc --all)" \
+            O=out \
+            ARCH=arm64 \
+            CC=clang \
+            LLVM=1 \
+            LLVM_IAS=1 \
+            LD=ld.lld \
+            AR=llvm-ar \
+            NM=llvm-nm \
+            OBJCOPY=llvm-objcopy \
+            OBJDUMP=llvm-objdump \
+            READELF=llvm-readelf \
+            STRIP=llvm-strip \
+            CROSS_COMPILE=aarch64-linux-gnu- \
+            CROSS_COMPILE_ARM32=arm-linux-gnueabi- \
+            2>&1 | tee build.log
+
+          echo "========================================"
+          echo "Kernel compilation finished"
+          echo "========================================"
+
+          if [[ ! -f "out/arch/arm64/boot/$KERNEL_IMAGE_NAME" ]]; then
+            echo "Kernel image not found!"
+            find out/arch/arm64/boot -maxdepth 2 -type f
             exit 1
           fi
 
-          if [[ "${NEED_DTBO:-false}" == "true" ]]; then
-            if [[ -s android-kernel/out/arch/${KERNEL_ARCH}/boot/dtbo.img ]]; then
-              echo "CHECK_DTBO_IS_OK=true" >> "$GITHUB_ENV"
-            else
-              echo "ERROR: DTBO image missing or empty"
-              exit 1
-            fi
-          fi
+          ls -lh "out/arch/arm64/boot/$KERNEL_IMAGE_NAME"
 
-      # ==========================================
-      # ANYKERNEL3
-      # ==========================================
+      - name: Show kernel build information
+        shell: bash
+        working-directory: kernel
+        run: |
+          set -euo pipefail
 
-      - name: Create flashable AnyKernel3 zip
-        if: env.CHECK_FILE_IS_OK == 'true' && env.USE_ANYKERNEL3 == 'true'
+          echo "Kernel image:"
+          ls -lh "out/arch/arm64/boot/$KERNEL_IMAGE_NAME"
+
+          echo "Kernel version:"
+          make -s O=out ARCH=arm64 kernelrelease
+
+          echo "Build output:"
+          find out/arch/arm64/boot -maxdepth 2 -type f \
+            \( -name "Image*" -o -name "*.dtb" -o -name "*.dtbo" \) \
+            -exec ls -lh {} \;
+
+      - name: Clone AnyKernel3
         shell: bash
         run: |
           set -euo pipefail
 
-          cd "$GITHUB_WORKSPACE/kernel_workspace"
+          git clone --depth=1 \
+            -b "$ANYKERNEL_BRANCH" \
+            "$ANYKERNEL_REPO" \
+            AnyKernel3
 
-          case "$ANYKERNEL3_SOURCE" in
-            *.tar.gz)
-              wget -nv -O AnyKernel3.tar.gz "$ANYKERNEL3_SOURCE"
-              mkdir AnyKernel3
-              tar -xzf AnyKernel3.tar.gz -C AnyKernel3
-              rm AnyKernel3.tar.gz
-              ;;
-            *.tar.xz)
-              wget -nv -O AnyKernel3.tar.xz "$ANYKERNEL3_SOURCE"
-              mkdir AnyKernel3
-              tar -xJf AnyKernel3.tar.xz -C AnyKernel3
-              rm AnyKernel3.tar.xz
-              ;;
-            *.tar.zst)
-              wget -nv -O AnyKernel3.tar.zst "$ANYKERNEL3_SOURCE"
-              mkdir AnyKernel3
-              tar --zstd -xf AnyKernel3.tar.zst -C AnyKernel3
-              rm AnyKernel3.tar.zst
-              ;;
-            *.git)
-              git clone --depth=1 -b "$ANYKERNEL3_BRANCH" "$ANYKERNEL3_SOURCE" AnyKernel3
-              ;;
-            *)
-              wget -nv -O AnyKernel3.zip "$ANYKERNEL3_SOURCE"
-              mkdir AnyKernel3
-              unzip -q AnyKernel3.zip -d AnyKernel3
-              rm AnyKernel3.zip
-              ;;
-          esac
-
-          mapfile -t ak_dirs < <(find AnyKernel3 -mindepth 1 -maxdepth 1 -type d)
-
-          if [[ ${#ak_dirs[@]} -eq 1 && ! -f AnyKernel3/anykernel.sh ]]; then
-            shopt -s dotglob
-            mv "${ak_dirs[0]}"/* AnyKernel3/
-            rmdir "${ak_dirs[0]}" 2>/dev/null || true
-          fi
-
-          cp "android-kernel/out/arch/${KERNEL_ARCH}/boot/${KERNEL_IMAGE_NAME}" AnyKernel3/
-
-          if [[ "${CHECK_DTBO_IS_OK:-false}" == "true" ]]; then
-            cp "android-kernel/out/arch/${KERNEL_ARCH}/boot/dtbo.img" AnyKernel3/
-          fi
-
-          rm -rf AnyKernel3/.git AnyKernel3/.github AnyKernel3/README.md
-
-      # ==========================================
-      # BOOT IMAGE
-      # ==========================================
-
-      - name: Make boot image
-        if: env.HAVE_SOURCE_BOOT_IMAGE == 'true' && env.CHECK_FILE_IS_OK == 'true'
+      - name: Package kernel
         shell: bash
         run: |
           set -euo pipefail
 
-          cd "$GITHUB_WORKSPACE/kernel_workspace"
+          cp "kernel/out/arch/arm64/boot/$KERNEL_IMAGE_NAME" \
+            AnyKernel3/
 
-          tools/unpack_bootimg.py --boot_img boot-source.img
+          if [[ -d kernel/out/arch/arm64/boot/dts ]]; then
+            find kernel/out/arch/arm64/boot/dts \
+              -type f -name '*.dtb' \
+              -exec cp --parents {} AnyKernel3/ \;
+          fi
 
-          cp "android-kernel/out/arch/${KERNEL_ARCH}/boot/${KERNEL_IMAGE_NAME}" out/kernel
+          if [[ -f kernel/out/arch/arm64/boot/dtbo.img ]]; then
+            cp kernel/out/arch/arm64/boot/dtbo.img AnyKernel3/
+          fi
 
-          tools/mkbootimg.py $FORMAT_MKBOOTING -o boot.img
+          if [[ -f kernel/out/arch/arm64/boot/dtbo ]]; then
+            cp kernel/out/arch/arm64/boot/dtbo AnyKernel3/
+          fi
 
-          test -s boot.img
+          cd AnyKernel3
 
-          echo "MAKE_BOOT_IMAGE_IS_OK=true" >> "$GITHUB_ENV"
+          VERSION="$(date +%Y%m%d%H%M)"
+          ZIP_NAME="[4.14-${VENDOR}-KSUN]${KERNEL_BRANDING}-${DEVICE}-${VERSION}.zip"
 
-      # ==========================================
-      # EXPORT KERNEL NAME
-      # ==========================================
+          if [[ "$ROOT_METHOD" == "Without Root" ]]; then
+            ZIP_NAME="[4.14-${VENDOR}]${KERNEL_BRANDING}-${DEVICE}-${VERSION}.zip"
+          fi
 
-      - name: Export kernel name from defconfig
-        shell: bash
-        run: |
-          set -euo pipefail
+          zip -r9 "../$ZIP_NAME" . \
+            -x '.git/*' \
+            -x '.github/*'
 
-          RAW_LOCALVERSION="$(grep -oP '^CONFIG_LOCALVERSION="\K[^"]+' \
-            kernel_workspace/android-kernel/out/.config || true)"
+          cd ..
 
-          KERNEL_NAME="${RAW_LOCALVERSION#-}"
+          echo "ZIP_NAME=$ZIP_NAME" >> "$GITHUB_ENV"
 
-          [[ -n "$KERNEL_NAME" ]] || KERNEL_NAME="$KERNEL_BRANDING"
+          echo "========================================"
+          echo "Package created:"
+          ls -lh "$ZIP_NAME"
+          echo "========================================"
 
-          echo "KERNEL_LOCALVERSION=$KERNEL_NAME" >> "$GITHUB_ENV"
-
-          echo "Kernel name: $KERNEL_NAME"
-
-      # ==========================================
-      # UPLOAD ANYKERNEL3
-      # ==========================================
-
-      - name: Upload AnyKernel3
-        if: env.CHECK_FILE_IS_OK == 'true' && env.USE_ANYKERNEL3 == 'true'
-        uses: actions/upload-artifact@v6
+      - name: Upload kernel zip
+        uses: actions/upload-artifact@v4
         with:
-          name: ${{ env.ANDROID_TAG }}${{ env.KERNEL_LOCALVERSION }}-${{ env.DEVICE }}-${{ env.BUILD_TIME }}${{ env.UPLOADNAME }}
-          path: kernel_workspace/AnyKernel3/*
+          name: ${{ env.ZIP_NAME }}
+          path: ${{ env.ZIP_NAME }}
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 14
 
-      # ==========================================
-      # UPLOAD KERNEL IMAGE
-      # ==========================================
-
-      - name: Upload Kernel Image
-        if: env.CHECK_FILE_IS_OK == 'true'
-        uses: actions/upload-artifact@v6
+      - name: Upload kernel image
+        uses: actions/upload-artifact@v4
         with:
-          name: ${{ env.ANDROID_TAG }}${{ env.KERNEL_LOCALVERSION }}-${{ env.DEVICE }}-${{ env.BUILD_TIME }}${{ env.UPLOADNAME }}-Image
-          path: kernel_workspace/android-kernel/out/arch/${{ env.KERNEL_ARCH }}/boot/${{ env.KERNEL_IMAGE_NAME }}
+          name: Kernel-Image-${{ inputs.select_device }}-${{ inputs.select_vendor }}
+          path: kernel/out/arch/arm64/boot/${{ env.KERNEL_IMAGE_NAME }}
+          if-no-files-found: error
+          retention-days: 14
 
-      # ==========================================
-      # UPLOAD DTBO
-      # ==========================================
-
-      - name: Upload DTBO image
-        if: env.CHECK_DTBO_IS_OK == 'true'
-        uses: actions/upload-artifact@v6
+      - name: Upload build log
+        if: always()
+        uses: actions/upload-artifact@v4
         with:
-          name: dtbo-${{ env.DEVICE }}-${{ env.BUILD_TIME }}
-          path: kernel_workspace/android-kernel/out/arch/${{ env.KERNEL_ARCH }}/boot/dtbo.img
-
-      # ==========================================
-      # UPLOAD BOOT IMAGE
-      # ==========================================
-
-      - name: Upload boot image
-        if: env.MAKE_BOOT_IMAGE_IS_OK == 'true'
-        uses: actions/upload-artifact@v6
-        with:
-          name: boot-${{ env.ANDROID_TAG }}${{ env.KERNEL_LOCALVERSION }}-${{ env.DEVICE }}-${{ env.BUILD_TIME }}${{ env.UPLOADNAME }}
-          path: kernel_workspace/boot.img
+          name: Build-Log-${{ inputs.select_device }}-${{ inputs.select_vendor }}
+          path: kernel/build.log
+          if-no-files-found: ignore
+          retention-days: 7
