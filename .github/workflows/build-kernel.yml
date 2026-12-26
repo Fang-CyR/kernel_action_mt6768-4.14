@@ -28,7 +28,7 @@ on:
         default: Without Root
         options:
           - Without Root
-          - SukiSU-Ultra
+          - SukiSU-Nova
 
 jobs:
   generate-build-matrix:
@@ -45,7 +45,7 @@ jobs:
           set -euo pipefail
 
           case "${{ inputs.select_root }}" in
-            "SukiSU-Ultra")
+            "SukiSU-Nova")
               echo 'matrix={"target":["sukisu"]}' >> "$GITHUB_OUTPUT"
               ;;
             "Without Root")
@@ -86,13 +86,13 @@ jobs:
 
           case "${{ inputs.select_vendor }}" in
             R)
-              CONFIG_FILE="config-R-ksun.env"
+              CONFIG_FILE="config-R-vendor.env"
               KERNEL_REPO="https://github.com/Fang-CyR/android_kernel_xiaomi_mt6768-r.git"
               ANDROID_TAG="[4.14-R]"
               KERNEL_BRANDING="Python-R_Vendor"
               ;;
             S)
-              CONFIG_FILE="config-S-ksun.env"
+              CONFIG_FILE="config-S-vendor.env"
               KERNEL_REPO="https://github.com/Fang-CyR/android_kernel_xiaomi_mt6768-s.git"
               ANDROID_TAG="[4.14-S]"
               KERNEL_BRANDING="Python-S_Vendor"
@@ -118,10 +118,10 @@ jobs:
             | sed 's/[[:space:]]#.*$//' >> "$GITHUB_ENV"
 
           case "${{ inputs.select_root }}" in
-            "SukiSU-Ultra")
+            "SukiSU-Nova")
               ENABLE_KERNELSU=true
               ROOT_TYPE=sukisu
-              UPLOADNAME="-SukiSU-Ultra"
+              UPLOADNAME="-SukiSU-Nova"
               KPM_ENABLED=false
               ;;
             "Without Root")
@@ -410,10 +410,10 @@ jobs:
           echo "HAVE_SOURCE_BOOT_IMAGE=true" >> "$GITHUB_ENV"
 
       # ==========================================
-      # SUKISU-ULTRA BUILT-IN
+      # SUKISU-NOVA BUILT-IN
       # ==========================================
 
-      - name: Setup SukiSU-Ultra Built-in
+      - name: Setup SukiSU-Nova Built-in
         if: env.ROOT_TYPE == 'sukisu'
         shell: bash
         run: |
@@ -421,7 +421,7 @@ jobs:
 
           cd "$GITHUB_WORKSPACE/kernel_workspace/android-kernel"
 
-          echo "Installing SukiSU-Ultra..."
+          echo "Installing SukiSU-Nova..."
 
           curl -fL --retry 3 "$SUKISU_SETUP_SOURCE" \
             -o /tmp/sukisu-setup.sh
@@ -437,7 +437,7 @@ jobs:
           grep -n "kernelsu" drivers/Makefile || true
           grep -n "kernelsu/Kconfig" drivers/Kconfig || true
 
-          echo "SukiSU-Ultra setup completed."
+          echo "SukiSU-Nova setup completed."
 
       # ==========================================
       # KERNEL CONFIGURATION
@@ -472,11 +472,11 @@ jobs:
           }
 
           # ========================================
-          # SUKISU-ULTRA CONFIGURATION
+          # SUKISU-NOVA CONFIGURATION
           # ========================================
 
           if [[ "$ROOT_TYPE" == "sukisu" ]]; then
-            echo "Configuring SukiSU-Ultra..."
+            echo "Configuring SukiSU-Nova..."
 
             set_config CONFIG_MODULES y
             set_config CONFIG_KSU y
