@@ -413,10 +413,10 @@ jobs:
           echo "FORMAT_MKBOOTING=$(tools/unpack_bootimg.py --boot_img=boot-source.img --format mkbootimg)" >> "$GITHUB_ENV"
           echo "HAVE_SOURCE_BOOT_IMAGE=true" >> "$GITHUB_ENV"
 
+
       # ==========================================
       # KERNELSU-NEXT BUILT-IN
       # ==========================================
-
       - name: Setup KernelSU-Next Built-in
         if: env.ROOT_TYPE == 'ksu-next'
         shell: bash
@@ -441,29 +441,27 @@ jobs:
 
           echo "===== VERIFY KERNELSU-NEXT INSTALLATION ====="
 
-if [ -d KernelSU-Next ]; then
-    echo "[OK] KernelSU-Next repository found"
-else
-    echo "[ERROR] KernelSU-Next repository missing"
-    exit 1
-fi
+          if [ -d KernelSU-Next ]; then
+            echo "[OK] KernelSU-Next repository found"
+          else
+            echo "[ERROR] KernelSU-Next repository missing"
+            exit 1
+          fi
 
-if [ -e drivers/kernelsu ] || [ -L drivers/kernelsu ]; then
-    echo "[OK] KernelSU integration path found"
-else
-    echo "[ERROR] KernelSU integration path missing"
-    echo "Checking generated directories..."
+          if [ -e drivers/kernelsu ] || [ -L drivers/kernelsu ]; then
+            echo "[OK] KernelSU integration path found"
+          else
+            echo "[ERROR] KernelSU integration path missing"
+            echo "Checking generated directories..."
+            find . -maxdepth 4 \( -iname '*kernelsu*' -o -iname '*ksu*' \) -print
+            exit 1
+          fi
 
-    find . -maxdepth 3 \( -iname '*kernelsu*' -o -iname '*ksu*' \) -print
-    exit 1
-fi
-
-echo "[OK] KernelSU-Next installation verified"
-
+          echo "===== KERNELSU INTEGRATION REFERENCES ====="
           grep -n "kernelsu" drivers/Makefile || true
           grep -n "kernelsu/Kconfig" drivers/Kconfig || true
 
-          echo "KernelSU-Next installation completed."
+          echo "[OK] KernelSU-Next installation completed."
 
       # ==========================================
       # KERNEL CONFIGURATION
