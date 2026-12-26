@@ -28,9 +28,13 @@ on:
         default: Without Root
         options:
           - Without Root
-          - SukiSU-Ultra
+          - SukiSU-Nova
 
 jobs:
+  # ==========================================
+  # GENERATE BUILD MATRIX
+  # ==========================================
+
   generate-build-matrix:
     name: Generate build matrix
     runs-on: ubuntu-latest
@@ -45,8 +49,8 @@ jobs:
           set -euo pipefail
 
           case "${{ inputs.select_root }}" in
-            "SukiSU-Ultra")
-              echo 'matrix={"target":["sukisu"]}' >> "$GITHUB_OUTPUT"
+            "SukiSU-Nova")
+              echo 'matrix={"target":["sukisu-nova"]}' >> "$GITHUB_OUTPUT"
               ;;
             "Without Root")
               echo 'matrix={"target":["nonroot"]}' >> "$GITHUB_OUTPUT"
@@ -56,6 +60,10 @@ jobs:
               exit 1
               ;;
           esac
+
+  # ==========================================
+  # BUILD
+  # ==========================================
 
   build:
     name: Build ${{ inputs.select_vendor }}-${{ inputs.select_device }}-${{ matrix.target }}
@@ -117,11 +125,15 @@ jobs:
           grep -v -E '^[[:space:]]*(#|$)' "$CONFIG_FILE" \
             | sed 's/[[:space:]]#.*$//' >> "$GITHUB_ENV"
 
+          # ========================================
+          # ROOT SELECTION
+          # ========================================
+
           case "${{ inputs.select_root }}" in
-            "SukiSU-Ultra")
+            "SukiSU-Nova")
               ENABLE_KERNELSU=true
-              ROOT_TYPE=sukisu
-              UPLOADNAME="-SukiSU-Ultra"
+              ROOT_TYPE=sukisu-nova
+              UPLOADNAME="-SukiSU-Nova"
               KPM_ENABLED=false
               ;;
             "Without Root")
@@ -136,9 +148,13 @@ jobs:
               ;;
           esac
 
-          if [[ "$ROOT_TYPE" == "sukisu" && "${KPM_SUPPORT:-false}" == "true" ]]; then
+          if [[ "$ROOT_TYPE" == "sukisu-nova" && "${KPM_SUPPORT:-false}" == "true" ]]; then
             KPM_ENABLED=true
           fi
+
+          # ========================================
+          # EXPORT ENVIRONMENT
+          # ========================================
 
           {
             echo "KERNEL_SOURCE=$KERNEL_REPO"
@@ -160,7 +176,8 @@ jobs:
           echo "Root type: $ROOT_TYPE"
           echo "Config: $CONFIG_FILE"
           echo "Repository: $KERNEL_REPO"
-          echo "SukiSU: $ENABLE_KERNELSU"
+          echo "SukiSU-Nova: $ENABLE_KERNELSU"
+          echo "SukiSU branch: ${SUKISU_BRANCH:-builtin}"
           echo "KPM config: $KPM_ENABLED"
           echo "Branding: $KERNEL_BRANDING"
           echo "Artifact: $ANDROID_TAG$UPLOADNAME"
@@ -337,6 +354,7 @@ jobs:
                 ;;
               *)
                 wget -nv -O "$dest.zip" "$url"
+                mkdir "$dest"
                 unzip -q "$dest.zip" -d "$dest"
                 rm "$dest.zip"
                 ;;
@@ -410,34 +428,52 @@ jobs:
           echo "HAVE_SOURCE_BOOT_IMAGE=true" >> "$GITHUB_ENV"
 
       # ==========================================
-      # SUKISU-ULTRA BUILT-IN
+      # SUKISU-NOVA BUILT-IN
       # ==========================================
 
-      - name: Setup SukiSU-Ultra Built-in
-        if: env.ROOT_TYPE == 'sukisu'
+      - name: Setup SukiSU-Nova Built-in
+        if: env.ROOT_TYPE == 'sukisu-nova'
         shell: bash
         run: |
           set -euo pipefail
 
           cd "$GITHUB_WORKSPACE/kernel_workspace/android-kernel"
 
-          echo "Installing SukiSU-Ultra..."
+          echo "Installing SukiSU-Nova..."
+          echo "Repository: https://github.com/SukiSU-Nova/SukiSU-Nova"
+          echo "Branch: $SUKISU_BRANCH"
 
           curl -fL --retry 3 "$SUKISU_SETUP_SOURCE" \
             -o /tmp/sukisu-setup.sh
 
           chmod +x /tmp/sukisu-setup.sh
+
           bash /tmp/sukisu-setup.sh "$SUKISU_BRANCH"
 
           test -d drivers/kernelsu || {
-            echo "ERROR: SukiSU driver not found"
+            echo "ERROR: SukiSU-Nova driver not found"
             exit 1
           }
 
-          grep -n "kernelsu" drivers/Makefile || true
-          grep -n "kernelsu/Kconfig" drivers/Kconfig || true
+          test -f drivers/kernelsu/Kconfig || {
+            echo "ERROR: SukiSU-Nova Kconfig not found"
+            exit 1
+          }
 
-          echo "SukiSU-Ultra setup completed."
+          test -f drivers/kernelsu/Makefile || {
+            echo "ERROR: SukiSU-Nova Makefile not found"
+            exit 1
+          }
+
+          echo "===== SukiSU-Nova verification ====="
+
+          grep -n "kernelsu" drivers/Makefile
+          grep -n "kernelsu/Kconfig" drivers/Kconfig
+
+          grep -nE 'config (KSU|KPM|KSU_SUSFS)' \
+            drivers/kernelsu/Kconfig
+
+          echo "SukiSU-Nova installation completed."
 
       # ==========================================
       # KERNEL CONFIGURATION
@@ -472,13 +508,12 @@ jobs:
           }
 
           # ========================================
-          # SUKISU-ULTRA CONFIGURATION
+          # SUKISU-NOVA CONFIGURATION
           # ========================================
 
-          if [[ "$ROOT_TYPE" == "sukisu" ]]; then
-            echo "Configuring SukiSU-Ultra..."
+          if [[ "$ROOT_TYPE" == "sukisu-nova" ]]; then
+            echo "Configuring SukiSU-Nova..."
 
-            set_config CONFIG_MODULES y
             set_config CONFIG_KSU y
 
             if [[ "$KPM_ENABLED" == "true" ]]; then
@@ -489,6 +524,8 @@ jobs:
               set_config CONFIG_KALLSYMS_ALL y
             else
               echo "KPM configuration disabled."
+
+              set_config CONFIG_KPM n
             fi
           fi
 
@@ -559,7 +596,7 @@ jobs:
               drivers/misc/mediatek/connectivity
           fi
 
-          echo "===== Root configuration ====="
+          echo "===== Root configuration in defconfig ====="
 
           grep -E '^(CONFIG_(KSU|KPM|KALLSYMS|KALLSYMS_ALL|MODULES))=' \
             "$DEFCONFIG" || true
@@ -603,8 +640,16 @@ jobs:
           export KBUILD_BUILD_USER="FangCyR"
           export KBUILD_BUILD_TIMESTAMP="$(date '+%a %b %d %H:%M:%S WIB %Y')"
 
+          # ========================================
+          # INITIAL DEFCONFIG
+          # ========================================
+
           make -j"$(nproc --all)" CC=clang O=out ARCH="$KERNEL_ARCH" \
             ${EXTRA_CMDS:-} "${DEVICE}_defconfig"
+
+          # ========================================
+          # KERNEL BRANDING
+          # ========================================
 
           scripts/config --file out/.config \
             --set-str LOCALVERSION "-${KERNEL_BRANDING}"
@@ -612,31 +657,61 @@ jobs:
           scripts/config --file out/.config \
             --disable LOCALVERSION_AUTO
 
+          # ========================================
+          # ROOT CONFIGURATION
+          # ========================================
+
+          if [[ "$ROOT_TYPE" == "sukisu-nova" ]]; then
+            scripts/config --file out/.config --enable KSU
+
+            if [[ "$KPM_ENABLED" == "true" ]]; then
+              scripts/config --file out/.config --enable KPM
+              scripts/config --file out/.config --enable KALLSYMS
+              scripts/config --file out/.config --enable KALLSYMS_ALL
+            else
+              scripts/config --file out/.config --disable KPM
+            fi
+          fi
+
+          # ========================================
+          # OLDDEFCONFIG
+          # ========================================
+
           make CC=clang O=out ARCH="$KERNEL_ARCH" olddefconfig
 
           echo "===== Final kernel branding ====="
           grep '^CONFIG_LOCALVERSION=' out/.config || true
 
-          echo "===== Final root config ====="
-          grep -E '^(CONFIG_(KSU|KPM|KALLSYMS|KALLSYMS_ALL|MODULES))=' \
+          # ========================================
+          # VERIFY SUKISU-NOVA
+          # ========================================
+
+          echo "===== Final SukiSU-Nova configuration ====="
+
+          grep -E '^(CONFIG_(KSU|KPM|KALLSYMS|KALLSYMS_ALL|KSU_SUSFS|MODULES))=' \
             out/.config || true
 
-          if [[ "$KPM_ENABLED" == "true" ]]; then
-            grep -q '^CONFIG_KPM=y$' out/.config || {
-              echo "ERROR: CONFIG_KPM is not enabled after olddefconfig"
+          if [[ "$ROOT_TYPE" == "sukisu-nova" ]]; then
+            grep -q '^CONFIG_KSU=y$' out/.config || {
+              echo "ERROR: CONFIG_KSU is not enabled"
               exit 1
             }
 
-            grep -q '^CONFIG_KALLSYMS=y$' out/.config || {
-              echo "ERROR: CONFIG_KALLSYMS is not enabled"
-              exit 1
-            }
+            if [[ "$KPM_ENABLED" == "true" ]]; then
+              for config in CONFIG_KPM CONFIG_KALLSYMS CONFIG_KALLSYMS_ALL; do
+                grep -q "^${config}=y$" out/.config || {
+                  echo "ERROR: ${config} is not enabled after olddefconfig"
+                  exit 1
+                }
+              done
 
-            grep -q '^CONFIG_KALLSYMS_ALL=y$' out/.config || {
-              echo "ERROR: CONFIG_KALLSYMS_ALL is not enabled"
-              exit 1
-            }
+              echo "SukiSU-Nova KPM configuration verified."
+            fi
           fi
+
+          # ========================================
+          # BUILD
+          # ========================================
 
           if [[ "${ENABLE_CCACHE:-false}" == "true" ]]; then
             if [[ "$USE_GCC" == "true" ]]; then
@@ -682,8 +757,25 @@ jobs:
           fi
 
           echo "===== Built kernel configuration ====="
-          grep -E '^(CONFIG_(KSU|KPM|KALLSYMS|KALLSYMS_ALL|MODULES))=' \
+
+          grep -E '^(CONFIG_(KSU|KPM|KALLSYMS|KALLSYMS_ALL|KSU_SUSFS|MODULES))=' \
             android-kernel/out/.config || true
+
+          if [[ "$ROOT_TYPE" == "sukisu-nova" ]]; then
+            grep -q '^CONFIG_KSU=y$' android-kernel/out/.config || {
+              echo "ERROR: SukiSU-Nova is not built into the kernel"
+              exit 1
+            }
+          fi
+
+          if [[ "$KPM_ENABLED" == "true" ]]; then
+            grep -q '^CONFIG_KPM=y$' android-kernel/out/.config || {
+              echo "ERROR: KPM configuration missing"
+              exit 1
+            }
+          fi
+
+          echo "Kernel image verification completed."
 
       # ==========================================
       # ANYKERNEL3
