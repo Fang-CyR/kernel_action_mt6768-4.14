@@ -109,7 +109,7 @@ jobs:
           fi
 
           echo "Loading configuration: $CONFIG_FILE"
-          
+
           set -a
           source "$CONFIG_FILE"
           set +a
@@ -123,12 +123,18 @@ jobs:
               ROOT_TYPE=sukisu
               UPLOADNAME="-SukiSU-Nova"
               KPM_ENABLED=false
+              SUSFS_ENABLED=false
+
+              if [[ "${SUSFS_SUPPORT:-false}" == "true" ]]; then
+                SUSFS_ENABLED=true
+              fi
               ;;
             "Without Root")
               ENABLE_KERNELSU=false
               ROOT_TYPE=nonroot
               UPLOADNAME="-Without-Root"
               KPM_ENABLED=false
+              SUSFS_ENABLED=false
               ;;
             *)
               echo "ERROR: Invalid root selection"
@@ -150,6 +156,7 @@ jobs:
             echo "ROOT_TYPE=$ROOT_TYPE"
             echo "UPLOADNAME=$UPLOADNAME"
             echo "KPM_ENABLED=$KPM_ENABLED"
+            echo "SUSFS_ENABLED=$SUSFS_ENABLED"
             echo "ROOT_MODE=${{ inputs.select_root }}"
           } >> "$GITHUB_ENV"
 
@@ -161,6 +168,7 @@ jobs:
           echo "Config: $CONFIG_FILE"
           echo "Repository: $KERNEL_REPO"
           echo "SukiSU: $ENABLE_KERNELSU"
+          echo "SUSFS: $SUSFS_ENABLED"
           echo "KPM: $KPM_ENABLED"
           echo "Branding: $KERNEL_BRANDING"
           echo "Artifact: $ANDROID_TAG$UPLOADNAME"
@@ -296,6 +304,9 @@ jobs:
             exit 1
           }
 
+          echo "Clang version:"
+          clang/bin/clang --version
+
       # ==========================================
       # DOWNLOAD GCC
       # ==========================================
@@ -422,6 +433,7 @@ jobs:
           cd "$GITHUB_WORKSPACE/kernel_workspace/android-kernel"
 
           echo "Installing SukiSU-Nova..."
+          echo "Branch: $SUKISU_BRANCH"
 
           curl -fL --retry 3 "$SUKISU_SETUP_SOURCE" \
             -o /tmp/sukisu-setup.sh
@@ -436,6 +448,24 @@ jobs:
 
           grep -n "kernelsu" drivers/Makefile || true
           grep -n "kernelsu/Kconfig" drivers/Kconfig || true
+
+          echo "===== SukiSU SUSFS source check ====="
+
+          if [[ "$SUSFS_ENABLED" == "true" ]]; then
+
+            if ! grep -RqE '^[[:space:]]*config KSU_SUSFS([[:space:]]|$)' \
+              drivers/kernelsu; then
+              echo "ERROR: CONFIG_KSU_SUSFS not found in SukiSU source"
+              exit 1
+            fi
+
+            echo "SUCCESS: CONFIG_KSU_SUSFS found"
+
+            echo "Available SUSFS Kconfig options:"
+            grep -RhE '^[[:space:]]*config KSU_SUSFS' \
+              drivers/kernelsu --include='Kconfig' || true
+
+          fi
 
           echo "SukiSU-Nova setup completed."
 
@@ -480,6 +510,31 @@ jobs:
 
             set_config CONFIG_MODULES y
             set_config CONFIG_KSU y
+
+            # ======================================
+            # BUILT-IN SUSFS
+            # ======================================
+
+            if [[ "$SUSFS_ENABLED" == "true" ]]; then
+              echo "Enabling built-in SUSFS..."
+
+              SUSFS_KCONFIG="$(grep -RlE \
+                '^[[:space:]]*config KSU_SUSFS([[:space:]]|$)' \
+                drivers/kernelsu --include='Kconfig' | head -n 1 || true)"
+
+              if [[ -z "$SUSFS_KCONFIG" ]]; then
+                echo "ERROR: SUSFS Kconfig not found"
+                exit 1
+              fi
+
+              set_config CONFIG_KSU_SUSFS y
+
+              echo "SUSFS Kconfig: $SUSFS_KCONFIG"
+            fi
+
+            # ======================================
+            # KPM CONFIGURATION
+            # ======================================
 
             if [[ "$KPM_ENABLED" == "true" ]]; then
               echo "Enabling KPM configuration..."
@@ -557,9 +612,9 @@ jobs:
               drivers/misc/mediatek/connectivity
           fi
 
-          echo "===== Root configuration ====="
+          echo "===== Root configuration in defconfig ====="
 
-          grep -E '^(CONFIG_(KSU|KPM|KALLSYMS|KALLSYMS_ALL|MODULES))=' \
+          grep -E '^(CONFIG_(KSU|KPM|KSU_SUSFS|KALLSYMS|KALLSYMS_ALL|MODULES))=' \
             "$DEFCONFIG" || true
 
       # ==========================================
@@ -587,10 +642,10 @@ jobs:
           if [[ "$USE_GCC" == "true" ]]; then
             [[ "$USE_GCC_64" == "true" ]] && export PATH="$GITHUB_WORKSPACE/kernel_workspace/gcc-64/bin:$PATH"
             [[ "$USE_GCC_32" == "true" ]] && export PATH="$GITHUB_WORKSPACE/kernel_workspace/gcc-32/bin:$PATH"
-
+            BUILD_CC=gcc
           elif [[ "$USE_CLANG" == "true" ]]; then
             export PATH="$GITHUB_WORKSPACE/kernel_workspace/clang/bin:$PATH"
-
+            BUILD_CC=clang
           else
             echo "ERROR: No toolchain selected"
             exit 1
@@ -601,8 +656,23 @@ jobs:
           export KBUILD_BUILD_USER="FangCyR"
           export KBUILD_BUILD_TIMESTAMP="$(date '+%a %b %d %H:%M:%S WIB %Y')"
 
-          make -j"$(nproc --all)" CC=clang O=out ARCH="$KERNEL_ARCH" \
-            ${EXTRA_CMDS:-} "${DEVICE}_defconfig"
+          echo "Compiler: $BUILD_CC"
+          "$BUILD_CC" --version
+
+          # ========================================
+          # DEFCONFIG
+          # ========================================
+
+          make -j"$(nproc --all)" \
+            CC="$BUILD_CC" \
+            O=out \
+            ARCH="$KERNEL_ARCH" \
+            ${EXTRA_CMDS:-} \
+            "${DEVICE}_defconfig"
+
+          # ========================================
+          # KERNEL BRANDING
+          # ========================================
 
           scripts/config --file out/.config \
             --set-str LOCALVERSION "-${KERNEL_BRANDING}"
@@ -610,7 +680,19 @@ jobs:
           scripts/config --file out/.config \
             --disable LOCALVERSION_AUTO
 
-          make CC=clang O=out ARCH="$KERNEL_ARCH" olddefconfig
+          # ========================================
+          # OLDDEFCONFIG
+          # ========================================
+
+          make CC="$BUILD_CC" \
+            O=out \
+            ARCH="$KERNEL_ARCH" \
+            ${EXTRA_CMDS:-} \
+            olddefconfig
+
+          # ========================================
+          # FINAL CONFIGURATION CHECK
+          # ========================================
 
           echo "===== Final kernel branding ====="
           grep '^CONFIG_LOCALVERSION=' out/.config || true
@@ -619,19 +701,62 @@ jobs:
           grep -E '^(CONFIG_(KSU|KPM|KALLSYMS|KALLSYMS_ALL|MODULES))=' \
             out/.config || true
 
-          if [[ "${ENABLE_CCACHE:-false}" == "true" ]]; then
-            if [[ "$USE_GCC" == "true" ]]; then
-              make -j"$(nproc --all)" CC="ccache gcc" O=out ARCH="$KERNEL_ARCH" ${EXTRA_CMDS:-}
+          # ========================================
+          # SUSFS VERIFICATION
+          # ========================================
+
+          if [[ "$SUSFS_ENABLED" == "true" ]]; then
+            echo "===== SUSFS CONFIGURATION ====="
+
+            if grep -q '^CONFIG_KSU_SUSFS=y$' out/.config; then
+              echo "SUCCESS: CONFIG_KSU_SUSFS enabled"
             else
-              make -j"$(nproc --all)" CC="ccache clang" O=out ARCH="$KERNEL_ARCH" ${EXTRA_CMDS:-}
+              echo "ERROR: CONFIG_KSU_SUSFS was not enabled after olddefconfig"
+              exit 1
             fi
-          else
-            if [[ "$USE_GCC" == "true" ]]; then
-              make -j"$(nproc --all)" CC=gcc O=out ARCH="$KERNEL_ARCH" ${EXTRA_CMDS:-}
-            else
-              make -j"$(nproc --all)" CC=clang O=out ARCH="$KERNEL_ARCH" ${EXTRA_CMDS:-}
+
+            grep -E '^(CONFIG_KSU_SUSFS|CONFIG_KSU_SUSFS_)' \
+              out/.config || true
+          fi
+
+          # ========================================
+          # KPM VERIFICATION
+          # ========================================
+
+          if [[ "$KPM_ENABLED" == "true" ]]; then
+            if ! grep -q '^CONFIG_KPM=y$' out/.config; then
+              echo "ERROR: CONFIG_KPM was not enabled"
+              exit 1
             fi
           fi
+
+          # ========================================
+          # COMPILE
+          # ========================================
+
+          if [[ "${ENABLE_CCACHE:-false}" == "true" ]]; then
+            if [[ "$USE_GCC" == "true" ]]; then
+              make -j"$(nproc --all)" \
+                CC="ccache gcc" \
+                O=out \
+                ARCH="$KERNEL_ARCH" \
+                ${EXTRA_CMDS:-}
+            else
+              make -j"$(nproc --all)" \
+                CC="ccache clang" \
+                O=out \
+                ARCH="$KERNEL_ARCH" \
+                ${EXTRA_CMDS:-}
+            fi
+          else
+            make -j"$(nproc --all)" \
+              CC="$BUILD_CC" \
+              O=out \
+              ARCH="$KERNEL_ARCH" \
+              ${EXTRA_CMDS:-}
+          fi
+
+          echo "Kernel compilation completed."
 
       # ==========================================
       # CHECK KERNEL OUTPUT
@@ -819,7 +944,7 @@ jobs:
         if: env.CHECK_FILE_IS_OK == 'true'
         uses: actions/upload-artifact@v6
         with:
-          name: ${{ env.KERNEL_IMAGE_NAME }}${{ env.LOCALVERSION }}${{ env.UPLOADNAME }}-${{ env.DEVICE }}-${{ env.BUILD_TIME }}
+          name: ${{ env.KERNEL_IMAGE_NAME }}-${{ env.KERNEL_LOCALVERSION }}-${{ env.UPLOADNAME }}-${{ env.DEVICE }}-${{ env.BUILD_TIME }}
           path: kernel_workspace/android-kernel/out/arch/${{ env.KERNEL_ARCH }}/boot/${{ env.KERNEL_IMAGE_NAME }}
 
       # ==========================================
@@ -841,5 +966,5 @@ jobs:
         if: env.MAKE_BOOT_IMAGE_IS_OK == 'true'
         uses: actions/upload-artifact@v6
         with:
-          name: boot${{ env.LOCALVERSION }}${{ env.UPLOADNAME }}-${{ env.DEVICE }}-${{ env.BUILD_TIME }}
+          name: boot-${{ env.KERNEL_LOCALVERSION }}-${{ env.UPLOADNAME }}-${{ env.DEVICE }}-${{ env.BUILD_TIME }}
           path: kernel_workspace/boot.img
