@@ -1,0 +1,205 @@
+
+name: Analyze and Adapt SUSFS - Merlin S Vendor
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  analyze-susfs:
+    name: Analyze SUSFS Patch Compatibility
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+
+    steps:
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y git curl python3
+
+      - name: Clone Merlin S Vendor kernel
+        run: |
+          git clone --depth=1 \
+            --branch shockwave \
+            https://github.com/Fang-CyR/android_kernel_xiaomi_mt6768-s.git \
+            kernel
+
+          echo "===== KERNEL REVISION ====="
+          git -C kernel rev-parse HEAD
+
+      - name: Download original SUSFS patch
+        run: |
+          mkdir -p output
+
+          curl -fL --retry 3 \
+            "https://raw.githubusercontent.com/JackA1ltman/NonGKI_Kernel_Build_2nd/refs/heads/mainline/Patches/Patch/susfs_patch_to_4.14.patch" \
+            -o output/susfs_original.patch
+
+          test -s output/susfs_original.patch
+
+          sha256sum output/susfs_original.patch \
+            > output/patch_sha256.txt
+
+      - name: Check patch compatibility
+        id: check
+        shell: bash
+        run: |
+          set +e
+
+          cd kernel
+
+          git apply --check --verbose \
+            ../output/susfs_original.patch \
+            > ../output/apply_check.log 2>&1
+
+          RESULT=$?
+
+          cd ..
+
+          if [ "$RESULT" -eq 0 ]; then
+            echo "PATCH_STATUS=COMPATIBLE" \
+              >> "$GITHUB_ENV"
+            echo "Patch applies cleanly."
+          else
+            echo "PATCH_STATUS=CONFLICT" \
+              >> "$GITHUB_ENV"
+            echo "Patch has conflicts."
+          fi
+
+          exit 0
+
+      - name: Collect rejected hunks
+        shell: bash
+        run: |
+          set +e
+
+          cp -a kernel kernel-reject
+
+          cd kernel-reject
+
+          git apply --reject --verbose \
+            ../output/susfs_original.patch \
+            > ../output/reject_details.log 2>&1
+
+          cd ..
+
+          find kernel-reject -name "*.rej" \
+            -type f -print \
+            > output/rejected_files.txt
+
+          mkdir -p output/rejected_hunks
+
+          while IFS= read -r file; do
+            [ -f "$file" ] || continue
+
+            destination="output/rejected_hunks/${file#kernel-reject/}"
+
+            mkdir -p "$(dirname "$destination")"
+            cp "$file" "$destination"
+          done < output/rejected_files.txt
+
+          echo "===== REJECTED FILES ====="
+          cat output/rejected_files.txt
+
+      - name: Collect source context
+        run: |
+          python3 - <<'PY'
+          import re
+          from pathlib import Path
+
+          root = Path("kernel")
+          out = Path("output/source_context.txt")
+
+          targets = {
+              "fs/namei.c": [
+                  r"do_tmpfile",
+                  r"do_o_path",
+                  r"path_openat",
+                  r"do_last",
+                  r"do_filp_open",
+              ],
+              "fs/proc/task_mmu.c": [
+                  r"#include",
+                  r"show_map_vma",
+              ],
+              "mm/memory.c": [
+                  r"#include",
+                  r"handle_mm_fault",
+              ],
+          }
+
+          with out.open("w") as report:
+              for filename, patterns in targets.items():
+                  path = root / filename
+                  lines = path.read_text(
+                      errors="replace"
+                  ).splitlines()
+
+                  report.write(
+                      "\n\n===== " + filename + " =====\n"
+                  )
+
+                  selected = set()
+
+                  for pattern in patterns:
+                      regex = re.compile(pattern)
+
+                      for index, line in enumerate(lines):
+                          if regex.search(line):
+                              start = max(0, index - 12)
+                              end = min(len(lines), index + 28)
+
+                              selected.update(
+                                  range(start, end)
+                              )
+
+                  previous = -2
+
+                  for index in sorted(selected):
+                      if index > previous + 1:
+                          report.write("\n...\n")
+
+                      report.write(
+                          f"{index + 1:5}: {lines[index]}\n"
+                      )
+
+                      previous = index
+          PY
+
+      - name: Create analysis report
+        if: always()
+        run: |
+          {
+            echo "SUSFS PATCH ANALYSIS"
+            echo "===================="
+            echo
+            echo "Kernel repository:"
+            echo "Fang-CyR/android_kernel_xiaomi_mt6768-s"
+            echo
+            echo "Kernel branch: shockwave"
+            echo
+            echo "Patch status: ${PATCH_STATUS:-UNKNOWN}"
+            echo
+            echo "Kernel commit:"
+            git -C kernel rev-parse HEAD
+            echo
+            echo "Patch checksum:"
+            cat output/patch_sha256.txt
+            echo
+            echo "Rejected files:"
+            cat output/rejected_files.txt
+            echo
+            echo "Apply check:"
+            cat output/apply_check.log
+          } > output/REPORT.txt
+
+      - name: Upload SUSFS analysis artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: SUSFS-Merlin-SVendor-Analysis
+          path: output/
+          retention-days: 7
+          if-no-files-found: error
