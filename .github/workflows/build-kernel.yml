@@ -1,11 +1,10 @@
-
 name: Build Kernel
 
 on:
   workflow_dispatch:
     inputs:
       select_vendor:
-        description: "Select kernel vendor:"
+        description: "Select kernel vendor"
         required: true
         type: choice
         default: R
@@ -14,7 +13,7 @@ on:
           - S
 
       select_device:
-        description: "Select device:"
+        description: "Select device"
         required: true
         type: choice
         options:
@@ -22,13 +21,22 @@ on:
           - merlin
 
       select_root:
-        description: "Select root:"
+        description: "Select root"
         required: true
         type: choice
         default: Without Root
         options:
           - Without Root
           - KernelSU
+
+      enable_susfs:
+        description: "Enable SUSFS 4.14 (KernelSU only)"
+        required: true
+        type: choice
+        default: "false"
+        options:
+          - "false"
+          - "true"
 
 jobs:
   generate-build-matrix:
@@ -49,6 +57,10 @@ jobs:
               echo 'matrix={"target":["kernelsu"]}' >> "$GITHUB_OUTPUT"
               ;;
             "Without Root")
+              if [[ "${{ inputs.enable_susfs }}" == "true" ]]; then
+                echo "ERROR: SUSFS requires KernelSU."
+                exit 1
+              fi
               echo 'matrix={"target":["nonroot"]}' >> "$GITHUB_OUTPUT"
               ;;
             *)
@@ -76,7 +88,7 @@ jobs:
       - uses: actions/checkout@v5
 
       # ==========================================
-      # PREPARE ENVIRONMENT / SELECT VENDOR
+      # PREPARE ENVIRONMENT
       # ==========================================
 
       - name: Prepare environment
@@ -108,8 +120,6 @@ jobs:
             exit 1
           fi
 
-          echo "Loading configuration: $CONFIG_FILE"
-
           set -a
           source "$CONFIG_FILE"
           set +a
@@ -136,6 +146,17 @@ jobs:
               ;;
           esac
 
+          ENABLE_SUSFS="${{ inputs.enable_susfs }}"
+
+          if [[ "$ENABLE_SUSFS" == "true" && "$ROOT_TYPE" != "kernelsu" ]]; then
+            echo "ERROR: SUSFS requires KernelSU."
+            exit 1
+          fi
+
+          if [[ "$ENABLE_SUSFS" == "true" ]]; then
+            UPLOADNAME="${UPLOADNAME}-SUSFS"
+          fi
+
           if [[ "$ROOT_TYPE" == "kernelsu" && "${KPM_SUPPORT:-false}" == "true" ]]; then
             KPM_ENABLED=true
           fi
@@ -150,20 +171,20 @@ jobs:
             echo "ROOT_TYPE=$ROOT_TYPE"
             echo "UPLOADNAME=$UPLOADNAME"
             echo "KPM_ENABLED=$KPM_ENABLED"
+            echo "ENABLE_SUSFS=$ENABLE_SUSFS"
             echo "ROOT_MODE=${{ inputs.select_root }}"
           } >> "$GITHUB_ENV"
 
           echo "================================"
-          echo "Vendor: ${{ inputs.select_vendor }}"
-          echo "Device: ${{ inputs.select_device }}"
-          echo "Root: ${{ inputs.select_root }}"
-          echo "Root type: $ROOT_TYPE"
-          echo "Config: $CONFIG_FILE"
-          echo "Repository: $KERNEL_REPO"
-          echo "KernelSU: $ENABLE_KERNELSU"
-          echo "KPM: $KPM_ENABLED"
-          echo "Branding: $KERNEL_BRANDING"
-          echo "Artifact: $ANDROID_TAG$UPLOADNAME"
+          echo "Vendor       : ${{ inputs.select_vendor }}"
+          echo "Device       : ${{ inputs.select_device }}"
+          echo "Root         : ${{ inputs.select_root }}"
+          echo "KernelSU     : $ENABLE_KERNELSU"
+          echo "SUSFS        : $ENABLE_SUSFS"
+          echo "KPM          : $KPM_ENABLED"
+          echo "Repository   : $KERNEL_REPO"
+          echo "Branding     : $KERNEL_BRANDING"
+          echo "Artifact     : $ANDROID_TAG$UPLOADNAME"
           echo "================================"
 
       # ==========================================
@@ -434,8 +455,8 @@ jobs:
 
           bash /tmp/kernelsu-setup.sh "$KSU_BRANCH"
 
-          test -d KernelSU/kernel || {
-            echo "ERROR: KernelSU/kernel directory not found"
+          test -f KernelSU/kernel/Kconfig || {
+            echo "ERROR: KernelSU Kconfig not found"
             exit 1
           }
 
@@ -449,17 +470,74 @@ jobs:
             exit 1
           }
 
-          grep -n "kernelsu" drivers/Makefile || {
-            echo "ERROR: KernelSU Makefile entry missing"
-            exit 1
-          }
-
-          grep -n "drivers/kernelsu/Kconfig" drivers/Kconfig || {
+          grep -q "drivers/kernelsu/Kconfig" drivers/Kconfig || {
             echo "ERROR: KernelSU Kconfig entry missing"
             exit 1
           }
 
           echo "KernelSU integration completed."
+
+      # ==========================================
+      # APPLY SUSFS 4.14 PATCH
+      # ==========================================
+
+      - name: Apply SUSFS 4.14 Patch
+        if: env.ROOT_TYPE == 'kernelsu' && env.ENABLE_SUSFS == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          cd "$GITHUB_WORKSPACE/kernel_workspace/android-kernel"
+
+          PATCH_URL="https://raw.githubusercontent.com/JackA1ltman/NonGKI_Kernel_Build_2nd/mainline/Patches/Patch/susfs_patch_to_4.14.patch"
+          PATCH_FILE="/tmp/susfs_patch_to_4.14.patch"
+
+          echo "========================================"
+          echo "Applying SUSFS 4.14 patch"
+          echo "========================================"
+
+          curl -fL --retry 3 "$PATCH_URL" -o "$PATCH_FILE"
+
+          test -s "$PATCH_FILE" || {
+            echo "ERROR: SUSFS patch download failed"
+            exit 1
+          }
+
+          echo "Checking patch compatibility..."
+
+          if ! git apply --check "$PATCH_FILE"; then
+            echo "ERROR: SUSFS patch is incompatible with this kernel source."
+            echo "No partial patch will be applied."
+            exit 1
+          fi
+
+          echo "Applying patch..."
+
+          git apply "$PATCH_FILE"
+
+          echo "Verifying SUSFS files..."
+
+          test -s fs/susfs.c || {
+            echo "ERROR: fs/susfs.c missing"
+            exit 1
+          }
+
+          test -s include/linux/susfs.h || {
+            echo "ERROR: include/linux/susfs.h missing"
+            exit 1
+          }
+
+          test -s include/linux/susfs_def.h || {
+            echo "ERROR: include/linux/susfs_def.h missing"
+            exit 1
+          }
+
+          grep -q 'CONFIG_KSU_SUSFS' fs/Makefile || {
+            echo "ERROR: SUSFS Makefile entry missing"
+            exit 1
+          }
+
+          echo "SUSFS core patch applied successfully."
 
       # ==========================================
       # KERNEL CONFIGURATION
@@ -498,15 +576,53 @@ jobs:
           # ========================================
 
           if [[ "$ROOT_TYPE" == "kernelsu" ]]; then
-            echo "Configuring KernelSU syscall integration..."
+            echo "Configuring KernelSU..."
 
-            set_config CONFIG_MODULES y
             set_config CONFIG_KSU y
             set_config CONFIG_KSU_TAMPER_SYSCALL_TABLE y
-
-            # Do not mix Kprobes hooks with syscall integration.
             set_config CONFIG_KPROBES n
 
+            if [[ "$ENABLE_SUSFS" == "true" ]]; then
+              echo "Configuring SUSFS..."
+
+              KSU_KCONFIG="KernelSU/kernel/Kconfig"
+
+              test -f "$KSU_KCONFIG" || {
+                echo "ERROR: KernelSU Kconfig missing"
+                exit 1
+              }
+
+              for symbol in \
+                CONFIG_KSU_SUSFS \
+                CONFIG_KSU_SUSFS_SUS_PATH \
+                CONFIG_KSU_SUSFS_SUS_MOUNT \
+                CONFIG_KSU_SUSFS_SUS_KSTAT \
+                CONFIG_KSU_SUSFS_SPOOF_UNAME \
+                CONFIG_KSU_SUSFS_ENABLE_LOG \
+                CONFIG_KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS \
+                CONFIG_KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG \
+                CONFIG_KSU_SUSFS_OPEN_REDIRECT \
+                CONFIG_KSU_SUSFS_SUS_MAP \
+                CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER
+              do
+                if ! grep -qE "^[[:space:]]*config ${symbol#CONFIG_}$" "$KSU_KCONFIG"; then
+                  echo "ERROR: $symbol is not defined in KernelSU Kconfig"
+                  exit 1
+                fi
+              done
+
+              set_config CONFIG_KSU_SUSFS y
+              set_config CONFIG_KSU_SUSFS_SUS_PATH y
+              set_config CONFIG_KSU_SUSFS_SUS_MOUNT y
+              set_config CONFIG_KSU_SUSFS_SUS_KSTAT y
+              set_config CONFIG_KSU_SUSFS_SPOOF_UNAME y
+              set_config CONFIG_KSU_SUSFS_ENABLE_LOG y
+              set_config CONFIG_KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS y
+              set_config CONFIG_KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG y
+              set_config CONFIG_KSU_SUSFS_OPEN_REDIRECT y
+              set_config CONFIG_KSU_SUSFS_SUS_MAP y
+              set_config CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER y
+            fi
           fi
 
           # ========================================
@@ -578,7 +694,7 @@ jobs:
 
           echo "===== Root configuration in defconfig ====="
 
-          grep -E '^(CONFIG_(KSU|KSU_TAMPER_SYSCALL_TABLE|KPROBES|KPM|KALLSYMS|KALLSYMS_ALL|MODULES))=' \
+          grep -E '^(CONFIG_(KSU|KSU_TAMPER_SYSCALL_TABLE|KSU_SUSFS|KSU_SUSFS_|KPROBES|KPM|KALLSYMS|KALLSYMS_ALL|MODULES))=' \
             "$DEFCONFIG" || true
 
       # ==========================================
@@ -606,10 +722,8 @@ jobs:
           if [[ "$USE_GCC" == "true" ]]; then
             [[ "$USE_GCC_64" == "true" ]] && export PATH="$GITHUB_WORKSPACE/kernel_workspace/gcc-64/bin:$PATH"
             [[ "$USE_GCC_32" == "true" ]] && export PATH="$GITHUB_WORKSPACE/kernel_workspace/gcc-32/bin:$PATH"
-
           elif [[ "$USE_CLANG" == "true" ]]; then
             export PATH="$GITHUB_WORKSPACE/kernel_workspace/clang/bin:$PATH"
-
           else
             echo "ERROR: No toolchain selected"
             exit 1
@@ -635,7 +749,7 @@ jobs:
           grep '^CONFIG_LOCALVERSION=' out/.config || true
 
           echo "===== Final root config ====="
-          grep -E '^(CONFIG_(KSU|KSU_TAMPER_SYSCALL_TABLE|KPROBES|KPM|KALLSYMS|KALLSYMS_ALL|MODULES))=' \
+          grep -E '^(CONFIG_(KSU|KSU_TAMPER_SYSCALL_TABLE|KSU_SUSFS|KSU_SUSFS_|KPROBES|KPM|KALLSYMS|KALLSYMS_ALL|MODULES))=' \
             out/.config || true
 
           if [[ "$ROOT_TYPE" == "kernelsu" ]]; then
@@ -653,6 +767,31 @@ jobs:
               echo "ERROR: CONFIG_KPROBES is enabled"
               exit 1
             fi
+          fi
+
+          if [[ "$ENABLE_SUSFS" == "true" ]]; then
+            grep -qx 'CONFIG_KSU_SUSFS=y' out/.config || {
+              echo "ERROR: CONFIG_KSU_SUSFS is not enabled"
+              exit 1
+            }
+
+            for symbol in \
+              CONFIG_KSU_SUSFS_SUS_PATH \
+              CONFIG_KSU_SUSFS_SUS_MOUNT \
+              CONFIG_KSU_SUSFS_SUS_KSTAT \
+              CONFIG_KSU_SUSFS_SPOOF_UNAME \
+              CONFIG_KSU_SUSFS_ENABLE_LOG \
+              CONFIG_KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS \
+              CONFIG_KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG \
+              CONFIG_KSU_SUSFS_OPEN_REDIRECT \
+              CONFIG_KSU_SUSFS_SUS_MAP \
+              CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER
+            do
+              grep -qx "${symbol}=y" out/.config || {
+                echo "ERROR: $symbol is not enabled"
+                exit 1
+              }
+            done
           fi
 
           if [[ "${ENABLE_CCACHE:-false}" == "true" ]]; then
