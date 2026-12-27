@@ -28,7 +28,7 @@ on:
         default: Without Root
         options:
           - Without Root
-          - SukiSU-Nova
+          - KernelSU
 
 jobs:
   generate-build-matrix:
@@ -45,8 +45,8 @@ jobs:
           set -euo pipefail
 
           case "${{ inputs.select_root }}" in
-            "SukiSU-Nova")
-              echo 'matrix={"target":["sukisu"]}' >> "$GITHUB_OUTPUT"
+            "KernelSU")
+              echo 'matrix={"target":["kernelsu"]}' >> "$GITHUB_OUTPUT"
               ;;
             "Without Root")
               echo 'matrix={"target":["nonroot"]}' >> "$GITHUB_OUTPUT"
@@ -109,7 +109,7 @@ jobs:
           fi
 
           echo "Loading configuration: $CONFIG_FILE"
-          
+
           set -a
           source "$CONFIG_FILE"
           set +a
@@ -118,10 +118,10 @@ jobs:
             | sed 's/[[:space:]]#.*$//' >> "$GITHUB_ENV"
 
           case "${{ inputs.select_root }}" in
-            "SukiSU-Nova")
+            "KernelSU")
               ENABLE_KERNELSU=true
-              ROOT_TYPE=sukisu
-              UPLOADNAME="-SukiSU-Nova"
+              ROOT_TYPE=kernelsu
+              UPLOADNAME="-KernelSU"
               KPM_ENABLED=false
               ;;
             "Without Root")
@@ -136,7 +136,7 @@ jobs:
               ;;
           esac
 
-          if [[ "$ROOT_TYPE" == "sukisu" && "${KPM_SUPPORT:-false}" == "true" ]]; then
+          if [[ "$ROOT_TYPE" == "kernelsu" && "${KPM_SUPPORT:-false}" == "true" ]]; then
             KPM_ENABLED=true
           fi
 
@@ -160,7 +160,7 @@ jobs:
           echo "Root type: $ROOT_TYPE"
           echo "Config: $CONFIG_FILE"
           echo "Repository: $KERNEL_REPO"
-          echo "SukiSU: $ENABLE_KERNELSU"
+          echo "KernelSU: $ENABLE_KERNELSU"
           echo "KPM: $KPM_ENABLED"
           echo "Branding: $KERNEL_BRANDING"
           echo "Artifact: $ANDROID_TAG$UPLOADNAME"
@@ -410,34 +410,56 @@ jobs:
           echo "HAVE_SOURCE_BOOT_IMAGE=true" >> "$GITHUB_ENV"
 
       # ==========================================
-      # SUKISU-NOVA BUILT-IN
+      # KERNELSU BUILT-IN
       # ==========================================
 
-      - name: Setup SukiSU-Nova Built-in
-        if: env.ROOT_TYPE == 'sukisu'
+      - name: Setup KernelSU Built-in
+        if: env.ROOT_TYPE == 'kernelsu'
         shell: bash
         run: |
           set -euo pipefail
 
           cd "$GITHUB_WORKSPACE/kernel_workspace/android-kernel"
 
-          echo "Installing SukiSU-Nova..."
+          echo "Installing KernelSU from MasMasBertelur..."
 
-          curl -fL --retry 3 "$SUKISU_SETUP_SOURCE" \
-            -o /tmp/sukisu-setup.sh
+          KSU_SETUP_URL="${KSU_SETUP_SOURCE:-https://raw.githubusercontent.com/MasMasBertelur/KernelSU/refs/heads/main/kernel/setup.sh}"
+          KSU_BRANCH="${KSU_BRANCH:-main}"
 
-          chmod +x /tmp/sukisu-setup.sh
-          bash /tmp/sukisu-setup.sh "$SUKISU_BRANCH"
+          curl -fLSs --retry 3 "$KSU_SETUP_URL" \
+            -o /tmp/kernelsu-setup.sh
 
-          test -d drivers/kernelsu || {
-            echo "ERROR: SukiSU driver not found"
+          test -s /tmp/kernelsu-setup.sh
+          chmod +x /tmp/kernelsu-setup.sh
+
+          bash /tmp/kernelsu-setup.sh "$KSU_BRANCH"
+
+          test -d KernelSU/kernel || {
+            echo "ERROR: KernelSU/kernel directory not found"
             exit 1
           }
 
-          grep -n "kernelsu" drivers/Makefile || true
-          grep -n "kernelsu/Kconfig" drivers/Kconfig || true
+          test -L drivers/kernelsu || {
+            echo "ERROR: drivers/kernelsu symlink missing"
+            exit 1
+          }
 
-          echo "SukiSU-Nova setup completed."
+          test -f drivers/kernelsu/Kconfig || {
+            echo "ERROR: KernelSU Kconfig missing"
+            exit 1
+          }
+
+          grep -n "kernelsu" drivers/Makefile || {
+            echo "ERROR: KernelSU Makefile entry missing"
+            exit 1
+          }
+
+          grep -n "drivers/kernelsu/Kconfig" drivers/Kconfig || {
+            echo "ERROR: KernelSU Kconfig entry missing"
+            exit 1
+          }
+
+          echo "KernelSU integration completed."
 
       # ==========================================
       # KERNEL CONFIGURATION
@@ -472,22 +494,19 @@ jobs:
           }
 
           # ========================================
-          # SUKISU-NOVA CONFIGURATION
+          # KERNELSU CONFIGURATION
           # ========================================
 
-          if [[ "$ROOT_TYPE" == "sukisu" ]]; then
-            echo "Configuring SukiSU-Nova..."
+          if [[ "$ROOT_TYPE" == "kernelsu" ]]; then
+            echo "Configuring KernelSU syscall integration..."
 
             set_config CONFIG_MODULES y
             set_config CONFIG_KSU y
+            set_config CONFIG_KSU_TAMPER_SYSCALL_TABLE y
 
-            if [[ "$KPM_ENABLED" == "true" ]]; then
-              echo "Enabling KPM configuration..."
+            # Do not mix Kprobes hooks with syscall integration.
+            set_config CONFIG_KPROBES n
 
-              set_config CONFIG_KPM y
-              set_config CONFIG_KALLSYMS y
-              set_config CONFIG_KALLSYMS_ALL y
-            fi
           fi
 
           # ========================================
@@ -557,9 +576,9 @@ jobs:
               drivers/misc/mediatek/connectivity
           fi
 
-          echo "===== Root configuration ====="
+          echo "===== Root configuration in defconfig ====="
 
-          grep -E '^(CONFIG_(KSU|KPM|KALLSYMS|KALLSYMS_ALL|MODULES))=' \
+          grep -E '^(CONFIG_(KSU|KSU_TAMPER_SYSCALL_TABLE|KPROBES|KPM|KALLSYMS|KALLSYMS_ALL|MODULES))=' \
             "$DEFCONFIG" || true
 
       # ==========================================
@@ -570,7 +589,7 @@ jobs:
         if: env.ENABLE_CCACHE == 'true'
         uses: hendrikmuhs/ccache-action@v1.2
         with:
-          key: build-kernel-${{ env.DEVICE }}-${{ env.LOCALVERSION }}-${{ env.UPLOADNAME }}
+          key: build-kernel-${{ env.DEVICE }}-${{ env.KERNEL_BRANDING }}-${{ env.UPLOADNAME }}
           max-size: 2G
 
       # ==========================================
@@ -616,8 +635,25 @@ jobs:
           grep '^CONFIG_LOCALVERSION=' out/.config || true
 
           echo "===== Final root config ====="
-          grep -E '^(CONFIG_(KSU|KPM|KALLSYMS|KALLSYMS_ALL|MODULES))=' \
+          grep -E '^(CONFIG_(KSU|KSU_TAMPER_SYSCALL_TABLE|KPROBES|KPM|KALLSYMS|KALLSYMS_ALL|MODULES))=' \
             out/.config || true
+
+          if [[ "$ROOT_TYPE" == "kernelsu" ]]; then
+            grep -qx 'CONFIG_KSU=y' out/.config || {
+              echo "ERROR: CONFIG_KSU is not enabled"
+              exit 1
+            }
+
+            grep -qx 'CONFIG_KSU_TAMPER_SYSCALL_TABLE=y' out/.config || {
+              echo "ERROR: CONFIG_KSU_TAMPER_SYSCALL_TABLE is not enabled"
+              exit 1
+            }
+
+            if grep -q '^CONFIG_KPROBES=y' out/.config; then
+              echo "ERROR: CONFIG_KPROBES is enabled"
+              exit 1
+            fi
+          fi
 
           if [[ "${ENABLE_CCACHE:-false}" == "true" ]]; then
             if [[ "$USE_GCC" == "true" ]]; then
@@ -667,7 +703,7 @@ jobs:
       # ==========================================
 
       - name: Patch KPM image
-        if: env.CHECK_FILE_IS_OK == 'true' && env.KPM_ENABLED == 'true' && env.ROOT_TYPE == 'sukisu'
+        if: env.CHECK_FILE_IS_OK == 'true' && env.KPM_ENABLED == 'true' && env.ROOT_TYPE == 'kernelsu'
         shell: bash
         run: |
           set -euo pipefail
@@ -819,7 +855,7 @@ jobs:
         if: env.CHECK_FILE_IS_OK == 'true'
         uses: actions/upload-artifact@v6
         with:
-          name: ${{ env.KERNEL_IMAGE_NAME }}${{ env.LOCALVERSION }}${{ env.UPLOADNAME }}-${{ env.DEVICE }}-${{ env.BUILD_TIME }}
+          name: ${{ env.KERNEL_IMAGE_NAME }}-${{ env.KERNEL_LOCALVERSION }}-${{ env.DEVICE }}-${{ env.BUILD_TIME }}${{ env.UPLOADNAME }}
           path: kernel_workspace/android-kernel/out/arch/${{ env.KERNEL_ARCH }}/boot/${{ env.KERNEL_IMAGE_NAME }}
 
       # ==========================================
@@ -841,5 +877,5 @@ jobs:
         if: env.MAKE_BOOT_IMAGE_IS_OK == 'true'
         uses: actions/upload-artifact@v6
         with:
-          name: boot${{ env.LOCALVERSION }}${{ env.UPLOADNAME }}-${{ env.DEVICE }}-${{ env.BUILD_TIME }}
+          name: boot-${{ env.KERNEL_LOCALVERSION }}-${{ env.DEVICE }}-${{ env.BUILD_TIME }}${{ env.UPLOADNAME }}
           path: kernel_workspace/boot.img
